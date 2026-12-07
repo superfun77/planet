@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>工业星球 · Forge Planet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg0: #07090e;
+      --bg1: #10151c;
+      --ink: #eef3f7;
+      --muted: #9aabba;
+      --accent: #e0a84a;
+      --accent-2: #4ec8e0;
+      --heat: #ff6a2a;
+      --panel: rgba(10, 14, 20, 0.66);
+      --line: rgba(238, 243, 247, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg0);
+      color: var(--ink);
+      font-family: Figtree, system-ui, sans-serif;
+    }
+
+    #app {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background:
+        radial-gradient(900px 520px at 14% 18%, rgba(255, 106, 42, 0.12), transparent 58%),
+        radial-gradient(800px 480px at 86% 76%, rgba(78, 200, 224, 0.12), transparent 55%),
+        radial-gradient(700px 420px at 50% 100%, rgba(224, 168, 74, 0.08), transparent 50%),
+        linear-gradient(165deg, var(--bg0), var(--bg1));
+    }
+
+    #app::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+      background:
+        radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.35) 100%);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      position: relative;
+      z-index: 1;
+    }
+
+    #loading {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 5;
+      padding: 12px 18px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--accent);
+      font-size: 13px;
+      pointer-events: none;
+      display: none;
+    }
+
+    .hud {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      padding: clamp(18px, 3vw, 36px);
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      z-index: 3;
+    }
+
+    .brand { max-width: 460px; pointer-events: auto; }
+
+    .brand h1 {
+      font-family: Fraunces, Georgia, serif;
+      font-weight: 700;
+      font-size: clamp(30px, 4.2vw, 48px);
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      color: var(--ink);
+      text-shadow: 0 2px 28px rgba(255, 106, 42, 0.16);
+    }
+
+    .brand p {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.55;
+      max-width: 46ch;
+    }
+
+    .freq {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .freq label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .freq button { min-width: 36px; padding: 8px 10px; }
+
+    #face-count {
+      margin-left: 4px;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .catalog {
+      margin-top: 16px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 12px 14px;
+      backdrop-filter: blur(16px);
+      max-width: 360px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+    }
+
+    .catalog h2 {
+      font-family: Fraunces, Georgia, serif;
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 8px;
+      color: var(--accent);
+    }
+
+    .catalog ul {
+      list-style: none;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .catalog .kind {
+      display: inline-block;
+      min-width: 2.5em;
+      margin-right: 6px;
+      color: var(--accent-2);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+    }
+
+    .controls {
+      justify-self: start;
+      align-self: end;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      pointer-events: auto;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      border-radius: 18px;
+      padding: 12px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font: 500 13px/1 Figtree, sans-serif;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    button:hover {
+      border-color: rgba(224, 168, 74, 0.5);
+      background: rgba(224, 168, 74, 0.1);
+    }
+
+    button.active {
+      border-color: var(--accent);
+      background: rgba(224, 168, 74, 0.18);
+      color: #ffe9b0;
+    }
+
+    button.tool-heat.active {
+      border-color: var(--heat);
+      background: rgba(255, 106, 42, 0.18);
+      color: #ffd0b8;
+    }
+
+    button.tool-cyan.active {
+      border-color: var(--accent-2);
+      background: rgba(78, 200, 224, 0.18);
+      color: #c8f4ff;
+    }
+
+    #btn-belt.active {
+      border-color: #c9a227;
+      background: rgba(201, 162, 39, 0.18);
+      color: #ffe9b0;
+    }
+
+    .hint {
+      justify-self: end;
+      align-self: end;
+      color: var(--muted);
+      font-size: 12px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 8px 14px;
+      backdrop-filter: blur(10px);
+      max-width: min(420px, 70vw);
+      text-align: right;
+    }
+
+    .legend {
+      position: absolute;
+      top: clamp(18px, 3vw, 36px);
+      right: clamp(18px, 3vw, 36px);
+      display: flex;
+      gap: 14px;
+      pointer-events: none;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .swatch {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch i {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    .swatch.pent i { background: #eef6ff; }
+    .swatch.hex i { background: #14506f; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="c"></canvas>
+    <div id="loading">生成中…</div>
+    <div class="hud">
+      <div class="brand">
+        <h1>Forge Planet</h1>
+        <p>工业星球：格子上放熔炉/制造台，格子边上铺传送带，对接 DSP 式物流与冶炼玩法。</p>
+        <div class="freq" id="freq-row">
+          <label>细分频率</label>
+          <button type="button" data-f="10">10</button>
+          <button type="button" data-f="15">15</button>
+          <button type="button" data-f="20">20</button>
+          <button type="button" data-f="50" class="active">50</button>
+          <span id="face-count"></span>
+        </div>
+        <div class="catalog">
+          <h2>星球统计</h2>
+          <ul id="biome-stats"></ul>
+        </div>
+        <div class="catalog" style="margin-top:10px">
+          <h2>可放置建筑</h2>
+          <ul id="prop-catalog"></ul>
+        </div>
+      </div>
+      <div></div>
+      <div class="controls">
+        <button id="btn-soccer" class="active" type="button">五边星球</button>
+        <button id="btn-dodeca" type="button">十二面体</button>
+        <button id="btn-furnace" class="tool-heat" type="button">熔炉</button>
+        <button id="btn-table" class="tool-cyan" type="button">制造台</button>
+        <button id="btn-belt" type="button">传送带</button>
+        <button id="btn-wire" type="button">线框</button>
+        <button id="btn-spin" class="active" type="button">自转·公转</button>
+      </div>
+      <div class="hint" id="place-hint">按住滚轮拖拽环视 · 滚轮远近 · 左键放置建筑</div>
+    </div>
+    <div class="legend" id="legend">
+      <span class="swatch pent"><i></i>极地/陆地</span>
+      <span class="swatch hex"><i></i>海洋</span>
+      <span style="opacity:.7">五边 <span id="leg-pent">12</span> · 六边 <span id="leg-hex">998</span></span>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="./main.js?v=20260327g"></script>
+</body>
+</html>
