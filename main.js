@@ -18,7 +18,9 @@ import {
   updateBuildingBeltIO,
   updateBuildingNightGlow,
   updateBuildingWorkAnim,
-} from "./craftProps.js";
+  stressFillBelts,
+  getCableCarMax,
+} from "./craftProps.js?v=20260329t";
 import { createSurfacePlacement } from "./surfacePlacement.js";
 import { DEFAULT_LAYOUT } from "./defaultLayout.js";
 
@@ -197,6 +199,7 @@ function updateBiomeStats(slots, root) {
   const kids = root ? root.children.filter((c) => c.userData?.placedBuilding) : [];
   const furnaceCount = kids.filter((c) => c.userData.buildingId === "furnace").length;
   const tableCount = kids.filter((c) => c.userData.buildingId === "craftingTable").length;
+  const meterCount = kids.filter((c) => c.userData.buildingId === "beltMeter").length;
   const beltCount = kids.filter((c) => c.userData.buildingId === "conveyor").length;
   const land = slots.filter((s) => s.land).length;
   const ocean = slots.length - land;
@@ -209,6 +212,7 @@ function updateBiomeStats(slots, root) {
     <li><span class="kind">海洋</span>${ocean}</li>
     <li><span class="kind">熔炉</span>${furnaceCount}</li>
     <li><span class="kind">制造台</span>${tableCount}</li>
+    <li><span class="kind">测速仪</span>${meterCount}</li>
     <li><span class="kind">传送带</span>${beltCount}</li>
     ${rows}
   `;
@@ -239,14 +243,28 @@ function refreshPlaceHint() {
     placeHintEl.textContent = "放置模式：电弧熔炉 · 左键点陆地格子 · Esc 取消";
   } else if (tool === "craftingTable") {
     placeHintEl.textContent = "放置模式：制造台 · 左键点陆地格子 · Esc 取消";
+  } else if (tool === "beltMeter") {
+    placeHintEl.textContent = "放置模式：测速仪 · 点传送带旁的陆地格子，显示每秒通过量 · Esc 取消";
+  } else if (tool === "cableCar") {
+    const max = getCableCarMax?.() ?? 4;
+    const phase = placement.getCableCarPhase?.();
+    placeHintEl.textContent =
+      phase === "belt"
+        ? `缆车：已选机器 → 再点旁边一段传送带生成夹爪（同机最多 ${max}）· Esc 重选机器`
+        : `缆车：先点熔炉/制造台，再点传送带；生成后高亮会清除，可继续下一辆（同机最多 ${max}）· Esc 取消`;
   } else if (tool === "conveyor") {
     const phase = placement.getBeltPhase?.();
     placeHintEl.textContent =
       phase === "end"
         ? "传送带：再点任意端点，自动沿格子边规划路径（箭头朝终点）· Esc 取消起点"
         : "传送带：先点六边形一个端点作起点 · Esc 取消";
+  } else if (tool === "demolish") {
+    const hover = placement.getDemolishHoverLabel?.();
+    placeHintEl.textContent = hover
+      ? `拆除：即将拆除「${hover}」· 左键确认 · Esc 取消`
+      : "拆除：对准建筑 / 一条传送带 / 一辆夹爪（红皮为目标）· Esc 取消";
   } else {
-    placeHintEl.textContent = "按住滚轮拖拽环视 · 滚轮远近 · 左键放置建筑/传送带";
+    placeHintEl.textContent = "按住滚轮拖拽环视 · 滚轮远近 · 左键放置/缆车/拆除";
   }
 }
 
@@ -338,6 +356,8 @@ window.addEventListener("keydown", (e) => {
 window.__FORGE_SAVE_DEFAULT__ = saveLayoutAsDefault;
 window.__FORGE_LOAD_DEFAULT__ = applyDefaultLayout;
 window.__FORGE_DUMP_LAYOUT__ = () => placement.serializeLayout();
+/** Pack all belts solid — meter should approach 带上限 (~6.5/s). */
+window.__FORGE_STRESS_BELT__ = () => stressFillBelts(placedRoot);
 
 const btnSoccer = document.getElementById("btn-soccer");
 const btnDodeca = document.getElementById("btn-dodeca");
@@ -345,13 +365,19 @@ const btnWire = document.getElementById("btn-wire");
 const btnSpin = document.getElementById("btn-spin");
 const btnFurnace = document.getElementById("btn-furnace");
 const btnTable = document.getElementById("btn-table");
+const btnMeter = document.getElementById("btn-meter");
+const btnCable = document.getElementById("btn-cable");
 const btnBelt = document.getElementById("btn-belt");
+const btnDemo = document.getElementById("btn-demo");
 
 function syncToolButtons() {
   const tool = placement.getTool();
   btnFurnace?.classList.toggle("active", tool === "furnace");
   btnTable?.classList.toggle("active", tool === "craftingTable");
+  btnMeter?.classList.toggle("active", tool === "beltMeter");
+  btnCable?.classList.toggle("active", tool === "cableCar");
   btnBelt?.classList.toggle("active", tool === "conveyor");
+  btnDemo?.classList.toggle("active", tool === "demolish");
   refreshPlaceHint();
 }
 
@@ -392,8 +418,26 @@ btnTable?.addEventListener("click", () => {
   syncToolButtons();
 });
 
+btnMeter?.addEventListener("click", () => {
+  const next = placement.getTool() === "beltMeter" ? null : "beltMeter";
+  placement.setTool(next);
+  syncToolButtons();
+});
+
+btnCable?.addEventListener("click", () => {
+  const next = placement.getTool() === "cableCar" ? null : "cableCar";
+  placement.setTool(next);
+  syncToolButtons();
+});
+
 btnBelt?.addEventListener("click", () => {
   const next = placement.getTool() === "conveyor" ? null : "conveyor";
+  placement.setTool(next);
+  syncToolButtons();
+});
+
+btnDemo?.addEventListener("click", () => {
+  const next = placement.getTool() === "demolish" ? null : "demolish";
   placement.setTool(next);
   syncToolButtons();
 });

@@ -582,9 +582,35 @@ const _ioInvQ = new THREE.Quaternion();
 const _ioM = new THREE.Matrix4();
 const _ioQ = new THREE.Quaternion();
 const IO_VERT_EPS = 0.012;
-const IO_CYCLE = 3.6;
-const IO_DROP_DUR = 0.38; // seconds to lower cube onto the belt
+/**
+ * Saturated belt target (items/sec) shown on the meter.
+ * Cruise uses a small gain so junction waits still land near this rate.
+ */
+const BELT_TARGET_RATE = 6;
+/** How many full-speed claws are needed to saturate one belt. */
+const CLAW_SATURATE_COUNT = 4;
+/**
+ * One drop per round-trip. Slightly slower than belt/4 so three claws (~4.2/s)
+ * still leave gaps when the line is near the 6/s cap; four are needed to pack.
+ */
+const IO_CYCLE = (CLAW_SATURATE_COUNT / BELT_TARGET_RATE) * 1.12;
+/** Compensates junction dead time so metered full belt lands nearer the 6/s cap. */
+const BELT_SPEED_GAIN = 1.22;
+/**
+ * Corner arc uses N equal cells spanning the fillet (≈ one cargo pitch each).
+ * N = round(φ / pitchAngle) so spacing stays even — never a leftover stub to φ.
+ */
+const IO_DROP_DUR = 0.38; // unused (instant drop); kept for reference
 const IO_HELD_SCALE = 0.032 * 1.75 * 2;
+
+function beltCruiseRate() {
+  return BELT_TARGET_RATE * BELT_SPEED_GAIN;
+}
+
+/** Local-Z units/sec for this belt so full-pitch flow ≈ cruise rate. */
+function beltSpeedZ(rec) {
+  return beltCruiseRate() * pitchInZ(rec);
+}
 
 function ioSameVert(a, b, eps = IO_VERT_EPS) {
   return a.distanceToSquared(b) <= eps * eps;
@@ -608,39 +634,42 @@ function makeCargoMesh(hot) {
   return body;
 }
 
-/** Cable line + hanging basket between building and adjacent belt. */
-function ensureLoaderRig(building) {
-  const prev = building.userData.loaderRig;
-  if (prev?.version === 4) return prev;
-  if (prev?.rig) prev.rig.parent?.remove(prev.rig);
+function ensureLoaderCars(building) {
+  // Migrate / drop legacy hubs & single auto-loader
+  const legacy = building.userData.loaderRig;
+  if (legacy?.rig) legacy.rig.parent?.remove(legacy.rig);
+  building.userData.loaderRig = null;
+  const hub = building.userData.loaderHub;
+  if (hub?.rig) hub.rig.parent?.remove(hub.rig);
+  building.userData.loaderHub = null;
 
+  if (!building.userData.loaderCars) building.userData.loaderCars = [];
+  return building.userData.loaderCars;
+}
+
+/** One claw = own posts + cable + gondola, aimed at a chosen belt. */
+function createClawLoader(building, index) {
   const hot = building.userData.buildingId === "furnace";
   const frame = mat(hot ? C.redRim : C.blueLite, { metalness: 0.55, roughness: 0.4 });
   const boxMat = mat(hot ? C.redBody : C.blueBody, { metalness: 0.4, roughness: 0.45 });
   const wire = mat(C.ironLite, { metalness: 0.75, roughness: 0.35 });
 
   const rig = new THREE.Group();
-  rig.name = "loaderRig";
+  rig.name = "loaderClawRig";
   building.add(rig);
 
-  // Tiny end posts (building side + belt side)
   const postNear = add(rig, mesh(cyl(5), frame), 0, 0.55, 0.32, 0.014, 0.2, 0.014);
   const postFar = add(rig, mesh(cyl(5), frame), 0, 0.22, 0.9, 0.014, 0.18, 0.014);
-
-  // Fixed cable span (reposed each link); unit cyl along +Y
   const cable = mesh(cyl(4), wire);
   cable.name = "loaderCable";
   cable.scale.set(0.01, 0.5, 0.01);
   rig.add(cable);
 
-  // Claw gondola hanging under the cable
   const car = new THREE.Group();
   car.name = "loaderClaw";
   rig.add(car);
-  // trolley on the cable
   add(car, mesh(box(), frame), 0, 0.055, 0, 0.05, 0.018, 0.04);
   add(car, mesh(cyl(5), wire), 0, 0.02, 0, 0.01, 0.05, 0.01);
-  // claw body
   add(car, mesh(box(), boxMat), 0, -0.02, 0, 0.045, 0.03, 0.045);
   const clawL = add(car, mesh(box(), frame), -0.028, -0.055, 0, 0.012, 0.05, 0.035);
   const clawR = add(car, mesh(box(), frame), 0.028, -0.055, 0, 0.012, 0.05, 0.035);
@@ -650,29 +679,149 @@ function ensureLoaderRig(building) {
   held.visible = false;
   car.add(held);
 
-  const state = {
-    version: 5,
+  // Fat invisible pick volume along the cable run (claws are tiny otherwise)
+  const hitProxy = mesh(
+    box(),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+  );
+  hitProxy.name = "clawHitProxy";
+  hitProxy.userData.clawHitProxy = true;
+  hitProxy.position.set(0, 0.38, 0.52);
+  hitProxy.scale.set(0.28, 0.42, 0.95);
+  rig.add(hitProxy);
+
+  rig.userData.isCableClaw = true;
+  // Slight yaw offset so parallel claws on the same belt don't fully overlap
+  const lane = (index - (CLAW_SATURATE_COUNT - 1) * 0.5) * 0.05;
+
+  return {
+    version: 7,
     rig,
     postNear,
     postFar,
+    cable,
     car,
     clawL,
     clawR,
     held,
-    cable,
+    hitProxy,
     hot,
-    phase: Math.random() * IO_CYCLE,
-    linked: null, // { belt, rec, homeZ, dropZ, homeY, dropY }
+    lane,
+    phase: (index / CLAW_SATURATE_COUNT) * IO_CYCLE,
     busyDrop: false,
     waitingDrop: false,
-    dropT: null, // 0..1 while lowering onto belt
+    dropT: null,
+    linked: null, // { belt, rec, beltKey, homeZ, dropZ, homeY, dropY, dropLocalZ }
   };
-  building.userData.loaderRig = state;
-  return state;
 }
 
-function clearLoaderLink(building) {
-  const s = building.userData.loaderRig;
+/** Remove one claw rig from its machine. */
+export function removeCableCar(building, clawRig) {
+  const cars = building?.userData?.loaderCars;
+  if (!cars?.length || !clawRig) return false;
+  const i = cars.findIndex((s) => s.rig === clawRig);
+  if (i < 0) return false;
+  const s = cars[i];
+  s.rig?.parent?.remove(s.rig);
+  cars.splice(i, 1);
+  building.userData.cableCarCount = cars.length;
+  if (!cars.length && building.userData.loaderHub) {
+    /* legacy */
+  }
+  return true;
+}
+
+export function getCableCarCount(building) {
+  return building?.userData?.loaderCars?.length || 0;
+}
+
+export function getCableCarMax() {
+  return CLAW_SATURATE_COUNT;
+}
+
+/** Serialize links: [{ beltKey }] */
+export function listCableCarLinks(building) {
+  const cars = building?.userData?.loaderCars || [];
+  return cars
+    .map((s) => s.linked?.beltKey || s.linked?.belt?.userData?.placeKey || null)
+    .filter(Boolean)
+    .map((beltKey) => ({ beltKey }));
+}
+
+/** True if this belt edge sits on / around the machine cell. */
+export function isBeltNearMachine(building, belt) {
+  const rec = belt?.userData?.beltRecord;
+  if (!building || !rec) return false;
+  const corners = building.userData.slotCorners || [];
+  const R = building.userData.slotRadius || 0.06;
+  const minD2 = (R * 0.4) * (R * 0.4);
+  const maxD2 = (R * 1.35) * (R * 1.35);
+
+  for (let i = 0; i < corners.length; i++) {
+    const ca = corners[i];
+    const cb = corners[(i + 1) % corners.length];
+    if (
+      (ioSameVert(rec.a, ca) && ioSameVert(rec.b, cb)) ||
+      (ioSameVert(rec.a, cb) && ioSameVert(rec.b, ca))
+    ) {
+      return true;
+    }
+  }
+  _ioA.copy(rec.a).add(rec.b).multiplyScalar(0.5);
+  const d = building.position.distanceToSquared(_ioA);
+  return d >= minD2 && d <= maxD2;
+}
+
+export function canLinkCableCar(building, belt) {
+  const id = building?.userData?.buildingId;
+  if (id !== "furnace" && id !== "craftingTable") return false;
+  if (getCableCarCount(building) >= CLAW_SATURATE_COUNT) return false;
+  if (!belt?.userData?.beltRecord) return false;
+  return isBeltNearMachine(building, belt);
+}
+
+/**
+ * Machine + belt → spawn one claw. Caps at CLAW_SATURATE_COUNT per machine.
+ */
+export function addCableCar(building, belt) {
+  if (!canLinkCableCar(building, belt)) {
+    return {
+      ok: false,
+      reason: getCableCarCount(building) >= CLAW_SATURATE_COUNT ? "max" : "bad-link",
+      count: getCableCarCount(building),
+    };
+  }
+  const cars = ensureLoaderCars(building);
+  const s = createClawLoader(building, cars.length);
+  cars.push(s);
+  linkClawToBelt(building, s, belt);
+  building.userData.cableCarCount = cars.length;
+  return { ok: true, count: cars.length };
+}
+
+/** Restore saved claw→belt links after layout load. */
+export function restoreCableCars(building, beltKeys, beltByKey) {
+  ensureLoaderCars(building);
+  const cars = building.userData.loaderCars;
+  while (cars.length) {
+    const s = cars.pop();
+    s?.rig?.parent?.remove(s.rig);
+  }
+  const keys = (beltKeys || []).slice(0, CLAW_SATURATE_COUNT);
+  for (const entry of keys) {
+    const k = typeof entry === "string" ? entry : entry?.beltKey;
+    const beltObj = beltByKey?.get?.(k);
+    if (beltObj?.userData?.beltRecord) addCableCar(building, beltObj);
+  }
+  building.userData.cableCarCount = cars.length;
+  return cars.length;
+}
+
+function clearClawLink(s) {
   if (!s) return;
   s.linked = null;
   s.waitingDrop = false;
@@ -683,19 +832,80 @@ function clearLoaderLink(building) {
     s.held.position.set(0, -0.065, 0);
     s.held.scale.setScalar(IO_HELD_SCALE);
   }
-  s.rig.visible = false;
+  if (s.rig) s.rig.visible = false;
 }
 
-/** Move the claw's held cube onto a free belt slot (same mesh). */
+/** DSP: one cargo occupies one pitch — true if that cell is empty. */
+function isPitchClearAt(list, rec, z, ignore = null, needFrac = 0.88) {
+  // Under 1.0 so handoff/inject can take the slot as soon as the previous
+  // cube has cleared ~one pitch (tighter = less junction dead time).
+  const need = pitchInZ(rec) * needFrac;
+  for (const o of list) {
+    if (o === ignore || !o.mesh?.parent) continue;
+    if (!sameBeltRec(o.rec, rec)) continue;
+    // Only straight cargo blocks the drop cell — corner exitZ was causing
+    // false "occupied" and doubling inject gaps.
+    if (o.mode === "corner") continue;
+    if (Math.abs(o.z - z) < need) return false;
+  }
+  return true;
+}
+
+/**
+ * Insert/claw: fixed cell must be empty in both discrete claim AND visual pitch.
+ * (Belt travel may early-release a source slot while the cube is still overlapping it —
+ * that is OK for following traffic, but must NOT allow stuffing a new item in.)
+ */
+function isInsertSlotClear(list, rec, slot, ignore = null) {
+  if (slot < 0 || slot >= beltSlotCount(rec)) return false;
+  const z = slotToZ(rec, slot);
+  const need = pitchInZ(rec) * 0.95;
+  for (const o of list) {
+    if (o === ignore || !o.mesh?.parent) continue;
+    if (o.mode === "corner") {
+      if (
+        o.corner?.next &&
+        sameBeltRec(o.corner.next.rec, rec) &&
+        o.corner.t >= o.corner.φ - 1e-4 &&
+        o.corner.enterSlot === slot
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (!sameBeltRec(o.rec, rec)) continue;
+    if (o.slot === slot || o.targetSlot === slot) return false;
+    const oz = Number.isFinite(o.z) ? o.z : slotToZ(rec, o.slot);
+    if (Math.abs(oz - z) < need) return false;
+  }
+  return true;
+}
+
+/**
+ * DSP sorter: only insert at the fixed drop cell when that cell is truly clear.
+ * Claw never pushes belt cargo — it waits (lower priority).
+ */
+function findClawDropZ(placedRoot, rec, preferZ) {
+  const list = placedRoot.userData.beltCargo || [];
+  const slot = zToSlot(rec, quantizeZ(rec, preferZ));
+  if (!isInsertSlotClear(list, rec, slot)) return null;
+  return slotToZ(rec, slot);
+}
+
+function canClawDrop(placedRoot, rec, preferZ) {
+  return findClawDropZ(placedRoot, rec, preferZ) != null;
+}
+
+/** Move the claw's held cube onto the belt at the fixed grid cell. */
 function handoffHeldToBelt(s, building, placedRoot, belt, rec, preferZ, size) {
   const held = s.held;
   if (!held) return false;
+  const z = findClawDropZ(placedRoot, rec, preferZ);
+  if (z == null) return false;
 
   if (!placedRoot.userData.beltCargo) placedRoot.userData.beltCargo = [];
   const list = placedRoot.userData.beltCargo;
-  let slot = findFreeDropSlot(placedRoot, rec, preferZ);
-  if (slot < 0) return false;
-  const z = slotToZ(rec, slot);
+  const slot = zToSlot(rec, z);
 
   held.updateWorldMatrix(true, false);
   held.parent?.remove(held);
@@ -711,7 +921,7 @@ function handoffHeldToBelt(s, building, placedRoot, belt, rec, preferZ, size) {
     slot,
     z,
     targetSlot: slot,
-    moving: false,
+    moving: true,
     forward: true,
     hot: s.hot,
     size,
@@ -781,9 +991,9 @@ function findAdjacentBelt(building, belts) {
   return best;
 }
 
-function buildLoaderLink(building, hit) {
-  const { belt, rec } = hit;
-  const s = ensureLoaderRig(building);
+function linkClawToBelt(building, s, belt) {
+  const rec = belt.userData?.beltRecord;
+  if (!rec || !s) return null;
   s.rig.visible = true;
 
   // Belt mid (+ deck) → building-local
@@ -798,10 +1008,9 @@ function buildLoaderLink(building, hit) {
   if (_ioC.lengthSq() < 1e-8) _ioC.set(0, 0, 1);
   else _ioC.normalize();
 
-  const yaw = Math.atan2(_ioC.x, _ioC.z);
-  s.rig.rotation.y = yaw;
+  // Aim toward belt; lane offset fans parallel claws
+  s.rig.rotation.y = Math.atan2(_ioC.x, _ioC.z) + (s.lane || 0);
 
-  // Rig +Z points at belt; cable endpoints in rig-local
   const dropZ = Math.max(0.55, Math.hypot(_ioB.x, _ioB.z));
   const dropY = Math.max(0.2, _ioB.y + 0.1);
   const homeZ = 0.34;
@@ -809,23 +1018,21 @@ function buildLoaderLink(building, hit) {
 
   if (s.postNear) s.postNear.position.set(0, homeY - 0.08, homeZ);
   if (s.postFar) s.postFar.position.set(0, dropY - 0.06, dropZ);
-
-  // Fixed cable between posts
   poseCableSegment(s.cable, 0, homeY, homeZ, 0, dropY, dropZ, 0.01);
 
+  const same = s.linked && s.linked.belt === belt && s.linked.rec === rec;
   s.linked = {
     belt,
     rec,
+    beltKey: belt.userData?.placeKey || null,
     homeZ,
     dropZ,
     homeY,
     dropY,
-    dropLocalZ: preferDropZFor(building, rec),
+    dropLocalZ:
+      same && s.linked.dropLocalZ != null ? s.linked.dropLocalZ : preferDropZFor(building, rec),
   };
-  s.busyDrop = false;
-  s.waitingDrop = false;
-  s.dropT = null;
-  return s;
+  return s.linked;
 }
 
 /** Cargo size relative to belt width (tracks prior 1.75× then +2× vs belt +1.5×). */
@@ -854,45 +1061,71 @@ function sameBeltRec(a, b) {
   return a === b || (a && b && ioSameVert(a.a, b.a) && ioSameVert(a.b, b.b));
 }
 
+/** Travel length must match placeCargoOnBelt's lerp(a,b) — not a possibly longer fullLength field. */
 function cargoFullLen(rec) {
-  return Math.max(1e-6, rec.fullLength || rec.a.distanceTo(rec.b));
+  if (rec?.a && rec?.b) return Math.max(1e-6, rec.a.distanceTo(rec.b));
+  return Math.max(1e-6, rec.fullLength || 1e-6);
 }
 
 /** Fixed pitch between cube centers — keeps a neat grid on every belt. */
 function beltPitch(rec) {
-  return cargoSizeForBelt(rec) * 1.45;
+  return cargoSizeForBelt(rec) * 1.12; // tighter convoy spacing
+}
+
+function pitchInZ(rec) {
+  return beltPitch(rec) / cargoFullLen(rec);
 }
 
 function beltSlotCount(rec) {
-  return Math.max(1, Math.floor(cargoFullLen(rec) / beltPitch(rec)));
+  return Math.max(1, Math.floor(0.84 / pitchInZ(rec)));
+}
+
+/** Snap local Z onto the belt's fixed pitch lattice. */
+function quantizeZ(rec, z) {
+  const pz = pitchInZ(rec);
+  const origin = -0.42 + pz * 0.5;
+  const k = Math.round((z - origin) / pz);
+  return THREE.MathUtils.clamp(origin + k * pz, -0.42, 0.42);
+}
+
+/** Snap along travel only (never backward) — used on belt handoff. */
+function quantizeZAlongTravel(rec, z, forward) {
+  const pz = pitchInZ(rec);
+  const origin = -0.42 + pz * 0.5;
+  const k = (z - origin) / pz;
+  const ki = forward ? Math.ceil(k - 1e-9) : Math.floor(k + 1e-9);
+  return THREE.MathUtils.clamp(origin + ki * pz, -0.42, 0.42);
 }
 
 /** Map slot index → local Z along a→b (slot 0 near a, last near b). */
 function slotToZ(rec, slot) {
-  const n = beltSlotCount(rec);
-  const u = (slot + 0.5) / n;
-  return -0.42 + 0.84 * u;
+  const pz = pitchInZ(rec);
+  return THREE.MathUtils.clamp(-0.42 + pz * (slot + 0.5), -0.42, 0.42);
 }
 
 function zToSlot(rec, z) {
-  const n = beltSlotCount(rec);
-  const u = THREE.MathUtils.clamp((z + 0.42) / 0.84, 0, 0.999);
-  return Math.min(n - 1, Math.max(0, Math.floor(u * n)));
+  const pz = pitchInZ(rec);
+  const k = Math.round((z - (-0.42 + pz * 0.5)) / pz);
+  return Math.min(beltSlotCount(rec) - 1, Math.max(0, k));
 }
 
 function isSlotFree(list, rec, slot, ignore = null) {
   if (slot < 0 || slot >= beltSlotCount(rec)) return false;
+  const z = slotToZ(rec, slot);
+  const need = pitchInZ(rec) * 0.92;
   for (const o of list) {
     if (o === ignore || !o.mesh?.parent) continue;
     if (o.mode === "corner") {
-      if (o.corner?.next && sameBeltRec(o.corner.next.rec, rec) && o.corner.enterSlot === slot) {
-        return false;
-      }
+      // Only cargo at the fillet tip reserves the next-belt entry cell.
+      if (!o.corner?.next || !sameBeltRec(o.corner.next.rec, rec)) continue;
+      if (o.corner.t < o.corner.φ - 1e-4) continue;
+      if (o.corner.enterSlot === slot) return false;
       continue;
     }
     if (!sameBeltRec(o.rec, rec)) continue;
-    if (o.slot === slot) return false;
-    if (o.moving && o.targetSlot === slot) return false;
+    if (o.slot === slot || o.targetSlot === slot) return false;
+    const oz = Number.isFinite(o.z) ? o.z : slotToZ(rec, o.slot);
+    if (Math.abs(oz - z) < need) return false;
   }
   return true;
 }
@@ -905,7 +1138,7 @@ function findFreeDropSlot(placedRoot, rec, preferZ) {
   for (let d = 0; d < n; d++) {
     for (const s of d === 0 ? [prefer] : [prefer + d, prefer - d]) {
       if (s < 0 || s >= n) continue;
-      if (isSlotFree(list, rec, s)) return s;
+      if (isInsertSlotClear(list, rec, s)) return s;
     }
   }
   return -1;
@@ -922,11 +1155,11 @@ function preferDropZFor(building, rec) {
   return tProj - 0.5;
 }
 
-/** Claw / handoff: true if any slot near the drop is free. */
+/** Claw / handoff: true if the fixed drop cell is clear to insert into. */
 function isBeltSlotFree(placedRoot, rec, localZ, size, ignore = null) {
   const list = placedRoot.userData.beltCargo || [];
   const slot = zToSlot(rec, localZ);
-  return isSlotFree(list, rec, slot, ignore);
+  return isInsertSlotClear(list, rec, slot, ignore);
 }
 
 function spawnBeltCargo(placedRoot, belt, rec, fromLocalZ, hot, size) {
@@ -934,7 +1167,7 @@ function spawnBeltCargo(placedRoot, belt, rec, fromLocalZ, hot, size) {
   const list = placedRoot.userData.beltCargo;
   const sz = size ?? cargoSizeForBelt(rec);
   let slot = zToSlot(rec, fromLocalZ);
-  if (!isSlotFree(list, rec, slot)) {
+  if (!isInsertSlotClear(list, rec, slot)) {
     slot = findFreeDropSlot(placedRoot, rec, fromLocalZ);
     if (slot < 0) return null;
   }
@@ -950,7 +1183,7 @@ function spawnBeltCargo(placedRoot, belt, rec, fromLocalZ, hot, size) {
     slot,
     z,
     targetSlot: slot,
-    moving: false,
+    moving: true,
     forward: true,
     hot,
     size: sz,
@@ -958,14 +1191,26 @@ function spawnBeltCargo(placedRoot, belt, rec, fromLocalZ, hot, size) {
   return list[list.length - 1];
 }
 
+function beltDeckOffset(rec) {
+  return (rec.widthScale || 0.02) * 0.08;
+}
+
 function placeCargoOnBelt(meshObj, belt, rec, localZ, size, forward = true) {
   const t = THREE.MathUtils.clamp(localZ + 0.5, 0, 1);
   _ioC.copy(rec.a).lerp(rec.b, t);
-  _ioC.addScaledVector(rec.normal, (rec.lift || 0) + (rec.widthScale || 0.02) * 0.08 + size * 0.52);
+  _ioC.addScaledVector(rec.normal, (rec.lift || 0) + beltDeckOffset(rec) + size * 0.52);
   meshObj.position.copy(_ioC);
   if (forward) _ioE.copy(rec.dir);
   else _ioE.copy(rec.dir).negate();
   orientCargo(meshObj, rec.normal, _ioE);
+}
+
+/** Project a world point onto a belt's local Z (−0.5 at a … +0.5 at b). */
+function projectToBeltZ(rec, worldPos) {
+  _ioB.copy(rec.b).sub(rec.a);
+  const lenSq = Math.max(1e-8, _ioB.lengthSq());
+  const u = _ioA.copy(worldPos).sub(rec.a).dot(_ioB) / lenSq;
+  return THREE.MathUtils.clamp(u - 0.5, -0.49, 0.49);
 }
 
 function findNextBelt(belts, fromRec, forward) {
@@ -979,6 +1224,31 @@ function findNextBelt(belts, fromRec, forward) {
     }
   }
   return null;
+}
+
+/** Continuous Z at the start of travel on a belt (geometric fillet — no tip clamp jump). */
+function continuousEnterZ(rec, forward, inset = 0) {
+  const fullLen = cargoFullLen(rec);
+  const raw = forward ? -0.5 + inset / fullLen : 0.5 - inset / fullLen;
+  return THREE.MathUtils.clamp(raw, -0.49, 0.49);
+}
+
+/** Measure fillet inset for a join, or null if the angle is too shallow for a corner. */
+function joinInset(rec, next, forward) {
+  const nrm = _ioB.copy(rec.normal).normalize();
+  const legIn = forward ? rec.dir.clone().negate() : rec.dir.clone();
+  const legOut = next.forward ? next.rec.dir.clone() : next.rec.dir.clone().negate();
+  legIn.addScaledVector(nrm, -legIn.dot(nrm));
+  legOut.addScaledVector(nrm, -legOut.dot(nrm));
+  if (legIn.lengthSq() < 1e-10 || legOut.lengthSq() < 1e-10) return null;
+  legIn.normalize();
+  legOut.normalize();
+  let α = Math.acos(THREE.MathUtils.clamp(legIn.dot(legOut), -1, 1));
+  if (!(α > 0.3) || !(α < Math.PI - 0.12)) return null;
+  α = Math.min(Math.PI - 0.2, Math.max(0.35, α));
+  const W = (rec.widthScale || 0.02) * 0.22;
+  const R = Math.max(W * 2.4, W * 1.2);
+  return R / Math.tan(α * 0.5);
 }
 
 /** Build a fillet arc matching makeBeltJunction (leg angle α → sweep π−α). */
@@ -1015,9 +1285,19 @@ function beginCargoCorner(c, next) {
     .addScaledVector(X, R)
     .addScaledVector(Z, inset);
 
-  const enterSlot = next.enterSlot ?? (next.forward ? 0 : beltSlotCount(next.rec) - 1);
+  const preferEnter = continuousEnterZ(next.rec, next.forward, inset);
+  const enterSlot = zToSlot(
+    next.rec,
+    quantizeZAlongTravel(next.rec, preferEnter, next.forward !== false)
+  );
+  // Sync straight-lane Z to the exact geometric fillet so t=0 matches belt pose
+  const fullLen = cargoFullLen(c.rec);
+  c.z = forward
+    ? THREE.MathUtils.clamp(0.5 - inset / fullLen, -0.49, 0.49)
+    : THREE.MathUtils.clamp(-0.5 + inset / fullLen, -0.49, 0.49);
   c.mode = "corner";
-  c.moving = false;
+  c.moving = true;
+  c.exitZ = c.z;
   c.corner = {
     n: n.clone(),
     X,
@@ -1025,57 +1305,65 @@ function beginCargoCorner(c, next) {
     R,
     φ,
     t: 0,
+    inset,
     center,
     next,
     enterSlot,
+    deckLift: beltDeckOffset(c.rec),
   };
   return true;
 }
 
 function placeCargoOnCorner(meshObj, corner, size) {
-  const { n, X, Z, R, t, center } = corner;
+  const { n, X, Z, R, t, center, deckLift = 0 } = corner;
   const cos = Math.cos(t);
   const sin = Math.sin(t);
   _ioC.copy(center).addScaledVector(X, -R * cos).addScaledVector(Z, -R * sin);
-  _ioC.addScaledVector(n, size * 0.52);
+  // Same deck lift as placeCargoOnBelt — avoids a vertical pop at the join
+  _ioC.addScaledVector(n, deckLift + size * 0.52);
   meshObj.position.copy(_ioC);
   _ioE.copy(X).multiplyScalar(sin).addScaledVector(Z, -cos);
   orientCargo(meshObj, n, _ioE);
 }
 
-function pitchInZ(rec) {
-  return beltPitch(rec) / cargoFullLen(rec);
+/** Fillet entry Z on current belt (geometric — do not clamp to 0.42 or it jumps onto the arc). */
+function filletEntryZ(rec, next, forward) {
+  const inset = joinInset(rec, next, forward);
+  if (inset == null) return null;
+  const fullLen = cargoFullLen(rec);
+  const raw = forward ? 0.5 - inset / fullLen : -0.5 + inset / fullLen;
+  return THREE.MathUtils.clamp(raw, -0.49, 0.49);
 }
 
-function isEntryClear(list, rec, enterZ, ignore = null) {
-  const need = pitchInZ(rec) * 0.92;
-  for (const o of list) {
-    if (o === ignore || !o.mesh?.parent || o.mode === "corner") continue;
-    if (!sameBeltRec(o.rec, rec)) continue;
-    if (Math.abs(o.z - enterZ) < need) return false;
+/** Arc angle equal to one cargo pitch on this corner radius. */
+function cornerPitchAngle(rec, R) {
+  return beltPitch(rec) / Math.max(1e-6, R);
+}
+
+/**
+ * Blocking Z on the source belt. Mouth occupied until cargo has traveled one pitch on the arc.
+ */
+function cargoBlockZ(o) {
+  if (o.mode === "corner" && o.corner) {
+    const packθ = cornerPitchAngle(o.rec, o.corner.R);
+    if (o.corner.t >= packθ - 1e-6) return null;
+    return o.exitZ ?? o.z;
   }
-  return true;
+  return o.z;
 }
 
-function canStartCorner(c, next, list) {
-  const enterZ = slotToZ(next.rec, next.enterSlot ?? 0);
-  if (!isEntryClear(list, next.rec, enterZ, c)) return false;
-  for (const o of list) {
-    if (o === c || o.mode !== "corner" || !o.corner) continue;
-    if (o.corner.next?.belt === next.belt || sameBeltRec(o.corner.next?.rec, next.rec)) return false;
-  }
-  return true;
-}
-
+/** Nearest cargo ahead on the same straight belt (DSP gap check). */
 function nearestAhead(c, list) {
   const forward = c.forward !== false;
   let best = null;
   let bestDz = Infinity;
   for (const o of list) {
-    if (o === c || !o.mesh?.parent || o.mode === "corner") continue;
+    if (o === c || !o.mesh?.parent) continue;
     if (!sameBeltRec(o.rec, c.rec)) continue;
     if ((o.forward !== false) !== forward) continue;
-    const dz = forward ? o.z - c.z : c.z - o.z;
+    const oz = cargoBlockZ(o);
+    if (oz == null) continue;
+    const dz = forward ? oz - c.z : c.z - oz;
     if (dz > 1e-6 && dz < bestDz) {
       bestDz = dz;
       best = o;
@@ -1084,242 +1372,358 @@ function nearestAhead(c, list) {
   return best ? { cargo: best, dz: bestDz } : null;
 }
 
-/** Fillet entry Z on current belt (where the arc begins — never past the tip). */
-function filletEntryZ(rec, next, forward) {
-  const nrm = _ioB.copy(rec.normal).normalize();
-  const legIn = forward ? rec.dir.clone().negate() : rec.dir.clone();
-  const legOut = next.forward ? next.rec.dir.clone() : next.rec.dir.clone().negate();
-  legIn.addScaledVector(nrm, -legIn.dot(nrm)).normalize();
-  legOut.addScaledVector(nrm, -legOut.dot(nrm)).normalize();
-  let α = Math.acos(THREE.MathUtils.clamp(legIn.dot(legOut), -1, 1));
-  if (!(α > 0.3) || !(α < Math.PI - 0.12)) return null;
-  α = Math.min(Math.PI - 0.2, Math.max(0.35, α));
-  const W = (rec.widthScale || 0.02) * 0.22;
-  const R = Math.max(W * 2.4, W * 1.2);
-  const inset = R / Math.tan(α * 0.5);
-  const fullLen = cargoFullLen(rec);
-  const raw = forward ? 0.5 - inset / fullLen : -0.5 + inset / fullLen;
-  return THREE.MathUtils.clamp(raw, -0.42, 0.42);
+/** Nearest cargo ahead on the same corner arc. */
+function nearestCornerAhead(c, list) {
+  let best = null;
+  let bestDθ = Infinity;
+  for (const o of list) {
+    if (o === c || o.mode !== "corner" || !o.corner || !o.mesh?.parent) continue;
+    if (!sameBeltRec(o.rec, c.rec)) continue;
+    if (o.corner.next?.belt !== c.corner.next?.belt) continue;
+    const dθ = o.corner.t - c.corner.t;
+    if (dθ > 1e-6 && dθ < bestDθ) {
+      bestDθ = dθ;
+      best = o;
+    }
+  }
+  return best ? { cargo: best, dθ: bestDθ } : null;
+}
+
+function nextEnterZ(c, next) {
+  const inset = c.corner?.inset ?? joinInset(c.rec, next, c.forward !== false) ?? 0;
+  const raw = continuousEnterZ(next.rec, next.forward, inset);
+  return quantizeZAlongTravel(next.rec, raw, next.forward !== false);
+}
+
+/** Next free fixed slot at/after preferred enter Z. */
+function resolveEnterSlot(list, next, preferZ, ignore) {
+  const fwd = next.forward !== false;
+  let slot = zToSlot(next.rec, quantizeZAlongTravel(next.rec, preferZ, fwd));
+  const n = beltSlotCount(next.rec);
+  for (let i = 0; i < n; i++) {
+    const s = fwd ? slot + i : slot - i;
+    if (s < 0 || s >= n) break;
+    if (isSlotFree(list, next.rec, s, ignore)) return s;
+  }
+  return slot;
+}
+
+/** Next belt entry fixed slot is free — otherwise wait. */
+function canExitToNext(c, next, list) {
+  const z = nextEnterZ(c, next);
+  const slot = zToSlot(next.rec, z);
+  return isSlotFree(list, next.rec, slot, c);
+}
+
+function pitchPeriodSec() {
+  return 1 / Math.max(1e-6, beltCruiseRate());
+}
+
+/** Last straight slot before fillet/tip limit. */
+function lastSlotBeforeLimit(rec, limitZ, forward) {
+  const n = beltSlotCount(rec);
+  if (forward) {
+    let best = 0;
+    for (let s = 0; s < n; s++) {
+      if (slotToZ(rec, s) <= limitZ + 1e-5) best = s;
+      else break;
+    }
+    return best;
+  }
+  let best = n - 1;
+  for (let s = n - 1; s >= 0; s--) {
+    if (slotToZ(rec, s) >= limitZ - 1e-5) best = s;
+    else break;
+  }
+  return best;
 }
 
 /**
- * Continuous belt flow: constant speed, only slow for the cube ahead.
- * Enter corners at the fillet — never run to the tip then jump back.
+ * May start the fillet once the previous cargo has cleared one pitch on the arc.
+ * Does NOT wait for the next belt — cargo is allowed onto the curve.
+ */
+function canEnterCorner(c, next, list) {
+  for (const o of list) {
+    if (o === c || o.mode !== "corner" || !o.corner || !o.mesh?.parent) continue;
+    if (!sameBeltRec(o.rec, c.rec)) continue;
+    if (o.corner.next?.belt !== next.belt && !sameBeltRec(o.corner.next?.rec, next.rec)) continue;
+    const packθ = cornerPitchAngle(c.rec, o.corner.R);
+    if (o.corner.t < packθ - 1e-6) return false;
+  }
+  return true;
+}
+
+function transferToNext(c, next) {
+  if (c.corner) {
+    c.corner.t = c.corner.φ;
+    placeCargoOnCorner(c.mesh, c.corner, c.size);
+  }
+  const list = c.mesh?.parent?.userData?.beltCargo || [];
+  const inset = c.corner?.inset ?? joinInset(c.rec, next, c.forward !== false) ?? 0;
+  const prefer = continuousEnterZ(next.rec, next.forward, inset);
+  const slot = resolveEnterSlot(list, next, prefer, c);
+
+  c.mode = "straight";
+  c.belt = next.belt;
+  c.rec = next.rec;
+  c.forward = next.forward;
+  c.slot = slot;
+  c.z = slotToZ(c.rec, slot);
+  c.targetSlot = slot;
+  c.exitZ = null;
+  c.corner = null;
+  c.moving = true;
+  placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, c.forward !== false);
+}
+
+/**
+ * BASELINE good feel: git tag belt-baseline-20260329t / cache ?v=20260329t
+ * Straight belts: continuous cruise with hard one-pitch spacing + catch-up.
+ * Drop/insert still only on fixed lattice cells when that cell is clear.
+ * (Discrete cell-glide + dual occupancy was causing whole-belt stop-go on drops.)
  */
 function updateBeltCargo(placedRoot, belts, dt) {
   const list = placedRoot.userData.beltCargo;
   if (!list?.length) return;
 
-  const beltSpeed = 0.52; // local-Z units / sec
-  const tipZ = 0.42;
+  const tipZ = 0.49;
+  const period = pitchPeriodSec();
+  const alive = list.filter((c) => c.mesh?.parent);
 
-  const order = list
-    .map((c, idx) => ({ c, idx }))
-    .filter((x) => x.c.mesh?.parent)
-    .sort((A, B) => {
-      const a = A.c;
-      const b = B.c;
-      if (a.mode === "corner" && b.mode !== "corner") return -1;
-      if (b.mode === "corner" && a.mode !== "corner") return 1;
-      if (a.mode === "corner" && b.mode === "corner") return (b.corner?.t || 0) - (a.corner?.t || 0);
-      if (sameBeltRec(a.rec, b.rec)) {
-        const fwd = a.forward !== false;
-        return fwd ? b.z - a.z : a.z - b.z;
-      }
-      return A.idx - B.idx;
-    });
-
-  for (const { c } of order) {
-    if (!c.mesh?.parent) continue;
-    c.moving = false;
-
-    if (c.mode === "corner" && c.corner) {
-      const next = c.corner.next;
-      const enterSlot = c.corner.enterSlot ?? 0;
-      const enterZ = slotToZ(next.rec, enterSlot);
-      if (c.corner.t >= c.corner.φ - 1e-4) {
-        if (!isEntryClear(list, next.rec, enterZ, c)) {
-          c.corner.t = c.corner.φ;
-          placeCargoOnCorner(c.mesh, c.corner, c.size);
-          continue;
-        }
-        c.mode = "straight";
-        c.belt = next.belt;
-        c.rec = next.rec;
-        c.forward = next.forward;
-        c.slot = enterSlot;
-        c.z = enterZ;
-        c.corner = null;
-        placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, c.forward !== false);
-        continue;
-      }
-      const worldSpeed = beltSpeed * cargoFullLen(c.rec);
-      c.corner.t = Math.min(c.corner.φ, c.corner.t + (worldSpeed / Math.max(1e-6, c.corner.R)) * dt);
-      placeCargoOnCorner(c.mesh, c.corner, c.size);
-      continue;
+  const byFront = (A, B) => {
+    const a = A.c;
+    const b = B.c;
+    if (sameBeltRec(a.rec, b.rec)) {
+      const fwd = a.forward !== false;
+      return fwd ? b.z - a.z : a.z - b.z;
     }
+    return A.idx - B.idx;
+  };
 
+  function poseStraight(c, forward) {
+    placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, forward);
+  }
+
+  function nearestVisualAhead(c) {
+    const forward = c.forward !== false;
+    let best = null;
+    let bestDz = Infinity;
+    for (const o of list) {
+      if (o === c || !o.mesh?.parent || o.mode === "corner") continue;
+      if (!sameBeltRec(o.rec, c.rec)) continue;
+      if ((o.forward !== false) !== forward) continue;
+      const dz = forward ? o.z - c.z : c.z - o.z;
+      if (dz > 1e-6 && dz < bestDz) {
+        bestDz = dz;
+        best = o;
+      }
+    }
+    return best ? { cargo: best, dz: bestDz } : null;
+  }
+
+  function stepStraight(c) {
+    if (!Number.isFinite(c.z)) c.z = slotToZ(c.rec, c.slot ?? 0);
     const forward = c.forward !== false;
     const pz = pitchInZ(c.rec);
-    const zBefore = c.z;
-
-    // Peek next belt early so we can enter the fillet without overshooting
+    const speed = beltSpeedZ(c.rec);
     const next = findNextBelt(belts, c.rec, forward);
-    let cornerZ = null;
-    if (next) cornerZ = filletEntryZ(c.rec, next, forward);
+    const cornerZ = next ? filletEntryZ(c.rec, next, forward) : null;
+    const limitZ = cornerZ != null ? cornerZ : tipZ * (forward ? 1 : -1);
+    const endSlot = lastSlotBeforeLimit(c.rec, limitZ, forward);
+    const endZ = slotToZ(c.rec, endSlot);
 
-    let step = beltSpeed * dt;
-    const ahead = nearestAhead(c, list);
-    if (ahead) {
-      const room = ahead.dz - pz;
-      if (room <= 0) step = 0;
-      else step = Math.min(step, room);
-    }
+    const atEnd = forward ? c.z >= endZ - 1e-5 : c.z <= endZ + 1e-5;
 
-    // Don't cruise past the fillet entry (or tip if no corner)
-    const limit = cornerZ != null ? cornerZ : tipZ;
-    if (forward) c.z = Math.min(limit, c.z + step);
-    else c.z = Math.max(limit, c.z - step);
-
-    // Never allow backward motion on a straight belt
-    if (forward && c.z < zBefore) c.z = zBefore;
-    if (!forward && c.z > zBefore) c.z = zBefore;
-
-    c.slot = zToSlot(c.rec, c.z);
-
-    const atCorner = cornerZ != null && (forward ? c.z >= cornerZ - 1e-4 : c.z <= cornerZ + 1e-4);
-    const atTip = forward ? c.z >= tipZ - 1e-4 : c.z <= -tipZ + 1e-4;
-
-    if (atCorner && next) {
-      if (canStartCorner(c, next, list) && beginCargoCorner(c, next)) {
+    if (atEnd && cornerZ != null && next) {
+      c.z = endZ;
+      if (canEnterCorner(c, next, list) && beginCargoCorner(c, next)) {
         placeCargoOnCorner(c.mesh, c.corner, c.size);
-        continue;
+        return;
       }
-      // Hold at fillet until the corner / next entry is free — don't push past it
-      c.z = cornerZ;
-      placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, forward);
-      continue;
+      c.moving = false;
+      c.slot = endSlot;
+      c.targetSlot = endSlot;
+      poseStraight(c, forward);
+      return;
     }
 
-    if (atTip) {
+    if (atEnd && cornerZ == null) {
+      c.z = endZ;
       if (!next) {
         c.mesh.parent.remove(c.mesh);
         const idx = list.indexOf(c);
         if (idx >= 0) list.splice(idx, 1);
-        continue;
-      }
-      // Straight join (shallow angle)
-      const enterZ = slotToZ(next.rec, next.enterSlot);
-      if (isEntryClear(list, next.rec, enterZ, c)) {
-        c.belt = next.belt;
-        c.rec = next.rec;
-        c.forward = next.forward;
-        c.slot = next.enterSlot;
-        c.z = enterZ;
-        placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, c.forward !== false);
-        continue;
-      }
-      c.z = tipZ * (forward ? 1 : -1);
-    }
-
-    placeCargoOnBelt(c.mesh, c.belt, c.rec, c.z, c.size, forward);
-  }
-}
-
-function parkClawAtDrop(s) {
-  const { dropZ, homeY, dropY } = s.linked;
-  const dy = dropY ?? 0.2;
-  s.car.position.set(0, dy - 0.05, dropZ);
-}
-
-function updateOneLoader(building, placedRoot, belts, dt) {
-  const hit = findAdjacentBelt(building, belts);
-  if (!hit) {
-    clearLoaderLink(building);
-    return;
-  }
-
-  const prev = building.userData.loaderRig?.linked;
-  const s =
-    prev && prev.belt === hit.belt && building.userData.loaderRig?.version === 5
-      ? building.userData.loaderRig
-      : buildLoaderLink(building, hit);
-
-  if (s.linked.dropLocalZ == null) {
-    s.linked.dropLocalZ = preferDropZFor(building, s.linked.rec);
-  }
-
-  const size = cargoSizeForBelt(s.linked.rec);
-  const dropZLocal = s.linked.dropLocalZ;
-  const bScale = Math.max(1e-6, building.scale.x || 1);
-  const beltScaleLocal = size / bScale;
-  const { homeZ, dropZ, homeY, dropY } = s.linked;
-  const hy = homeY ?? 0.62;
-  const dy = dropY ?? 0.2;
-  const hasDropSlot = () => findFreeDropSlot(placedRoot, s.linked.rec, dropZLocal) >= 0;
-
-  // —— Lowering onto the belt (continuous handoff) ——
-  if (s.dropT != null) {
-    s.dropT = Math.min(1, s.dropT + dt / IO_DROP_DUR);
-    const k = s.dropT * s.dropT * (3 - 2 * s.dropT);
-    parkClawAtDrop(s);
-    s.held.visible = true;
-    s.held.position.y = THREE.MathUtils.lerp(-0.065, -0.155, k);
-    s.held.scale.setScalar(THREE.MathUtils.lerp(IO_HELD_SCALE, beltScaleLocal, k));
-    const jaws = THREE.MathUtils.lerp(0.028, 0.01, k);
-    if (s.clawL) s.clawL.position.x = -jaws;
-    if (s.clawR) s.clawR.position.x = jaws;
-
-    if (s.dropT >= 1) {
-      if (!handoffHeldToBelt(s, building, placedRoot, s.linked.belt, s.linked.rec, dropZLocal, size)) {
-        // Slot taken during the lower — wait again with cube still in claw
-        s.dropT = null;
-        s.waitingDrop = true;
         return;
       }
-      s.dropT = null;
-      s.busyDrop = true;
-      s.waitingDrop = false;
-      s.phase = 0.58 * IO_CYCLE;
-    }
-    return;
-  }
-
-  // —— Waiting for a free grid slot ——
-  if (s.waitingDrop) {
-    if (hasDropSlot()) {
-      s.waitingDrop = false;
-      s.dropT = 0;
-      parkClawAtDrop(s);
-      s.held.visible = true;
-      if (s.clawL) s.clawL.position.x = -0.028;
-      if (s.clawR) s.clawR.position.x = 0.028;
+      if (canExitToNext(c, next, list)) {
+        transferToNext(c, next);
+        return;
+      }
+      c.moving = false;
+      c.slot = endSlot;
+      c.targetSlot = endSlot;
+      poseStraight(c, forward);
       return;
     }
-    parkClawAtDrop(s);
-    s.held.visible = true;
-    s.held.position.y = -0.065;
-    s.held.scale.setScalar(IO_HELD_SCALE);
-    if (s.clawL) s.clawL.position.x = -0.028;
-    if (s.clawR) s.clawR.position.x = 0.028;
+
+    // Front already updated this frame → pack exactly one pitch behind it.
+    // Catch up when gap > pitch (same cruise speed never closes holes from drops).
+    const ahead = nearestVisualAhead(c);
+    const zBefore = c.z;
+    if (ahead) {
+      const packZ = forward ? ahead.cargo.z - pz : ahead.cargo.z + pz;
+      const catchUp = speed * 2.4 * dt;
+      if (forward) c.z = Math.min(packZ, c.z + catchUp);
+      else c.z = Math.max(packZ, c.z - catchUp);
+      // Soft snap when nearly packed so spacing stays visually exact
+      if (Math.abs(c.z - packZ) <= pz * 0.04) c.z = packZ;
+    } else {
+      if (forward) c.z = Math.min(endZ, c.z + speed * dt);
+      else c.z = Math.max(endZ, c.z - speed * dt);
+    }
+    if (forward) c.z = Math.min(endZ, c.z);
+    else c.z = Math.max(endZ, c.z);
+
+    c.slot = zToSlot(c.rec, c.z);
+    c.targetSlot = c.slot;
+    c.moving = Math.abs(c.z - zBefore) > 1e-8;
+    poseStraight(c, forward);
+  }
+
+  /**
+   * Corners: same catch-up packing on the arc (one pitch angle behind the leader).
+   */
+  function stepCorner(c) {
+    if (c.mode !== "corner" || !c.corner) return;
+    const next = c.corner.next;
+    const R = Math.max(1e-6, c.corner.R);
+    const packθ = cornerPitchAngle(c.rec, R);
+    const ω = packθ / period;
+
+    if (c.corner.t >= c.corner.φ - 1e-5) {
+      c.corner.t = c.corner.φ;
+      if (canExitToNext(c, next, list)) {
+        transferToNext(c, next);
+      } else {
+        c.moving = false;
+        placeCargoOnCorner(c.mesh, c.corner, c.size);
+      }
+      return;
+    }
+
+    const ahead = nearestCornerAhead(c, list);
+    const tBefore = c.corner.t;
+    if (ahead) {
+      const packT = ahead.cargo.corner.t - packθ;
+      const catchUp = ω * 2.4 * dt;
+      if (packT >= c.corner.t) {
+        c.corner.t = Math.min(c.corner.φ, Math.min(packT, c.corner.t + catchUp));
+      } else {
+        // Too close — sit exactly one pitch behind
+        c.corner.t = Math.max(0, packT);
+      }
+      if (Math.abs(c.corner.t - Math.max(0, packT)) <= packθ * 0.04) {
+        c.corner.t = Math.max(0, Math.min(c.corner.φ, packT));
+      }
+    } else {
+      c.corner.t = Math.min(c.corner.φ, c.corner.t + ω * dt);
+    }
+
+    if (c.corner.t >= c.corner.φ - 1e-5) {
+      c.corner.t = c.corner.φ;
+      if (canExitToNext(c, next, list)) {
+        transferToNext(c, next);
+      } else {
+        c.moving = false;
+        placeCargoOnCorner(c.mesh, c.corner, c.size);
+      }
+      return;
+    }
+
+    c.moving = Math.abs(c.corner.t - tBefore) > 1e-8;
+    placeCargoOnCorner(c.mesh, c.corner, c.size);
+  }
+
+  const straights = alive
+    .map((c, idx) => ({ c, idx }))
+    .filter((x) => x.c.mode !== "corner")
+    .sort(byFront);
+  for (const { c } of straights) {
+    if (!c.mesh?.parent || c.mode === "corner") continue;
+    stepStraight(c);
+  }
+
+  const corners = list
+    .filter((c) => c.mesh?.parent && c.mode === "corner")
+    .sort((a, b) => (b.corner?.t || 0) - (a.corner?.t || 0));
+  for (const c of corners) stepCorner(c);
+}
+
+function parkClawAtDropCar(s, linked) {
+  const dy = linked.dropY ?? 0.2;
+  s.car.position.set(0, dy - 0.05, linked.dropZ);
+}
+
+function poseClawIdleAtDropCar(s, linked) {
+  parkClawAtDropCar(s, linked);
+  s.held.visible = true;
+  s.held.position.y = -0.065;
+  s.held.scale.setScalar(IO_HELD_SCALE);
+  if (s.clawL) s.clawL.position.x = -0.028;
+  if (s.clawR) s.clawR.position.x = 0.028;
+}
+
+/**
+ * One drop per round-trip (IO_CYCLE). Max ≈ belt/4 so four claws fill a belt;
+ * parked wait only when the drop cell is blocked.
+ */
+function updateOneCableCar(s, building, placedRoot, linked, dt) {
+  if (!linked) return;
+
+  const size = cargoSizeForBelt(linked.rec);
+  const dropZLocal = linked.dropLocalZ;
+  const { homeZ, dropZ, homeY, dropY } = linked;
+  const hy = homeY ?? 0.62;
+  const dy = dropY ?? 0.2;
+  const dropReady = () => canClawDrop(placedRoot, linked.rec, dropZLocal);
+
+  const tryInstantDrop = () => {
+    parkClawAtDropCar(s, linked);
+    if (!handoffHeldToBelt(s, building, placedRoot, linked.belt, linked.rec, dropZLocal, size)) {
+      return false;
+    }
+    s.dropT = null;
+    s.busyDrop = true;
+    s.waitingDrop = false;
+    s.phase = 0.58 * IO_CYCLE;
+    if (s.clawL) s.clawL.position.x = 0.012;
+    if (s.clawR) s.clawR.position.x = 0.012;
+    return true;
+  };
+
+  if (s.dropT != null) {
+    s.dropT = null;
+    s.waitingDrop = true;
+  }
+
+  if (s.waitingDrop) {
+    poseClawIdleAtDropCar(s, linked);
+    if (!(dropReady() && tryInstantDrop())) s.waitingDrop = true;
     return;
   }
 
   s.phase = (s.phase + dt) % IO_CYCLE;
   const u = s.phase / IO_CYCLE;
 
-  // Grab → ride → arrive (start drop or wait) → empty return
   let travel = 0;
   let carrying = false;
   let jaws = 0.018;
   let heldY = -0.065;
-  let heldScale = IO_HELD_SCALE;
 
   if (u < 0.1) {
     travel = 0;
     carrying = u > 0.04;
     jaws = carrying ? 0.028 : 0.012;
-    // Ease cube into the claw
     if (carrying) {
       const g = (u - 0.04) / 0.06;
       heldY = THREE.MathUtils.lerp(-0.02, -0.065, Math.min(1, g));
@@ -1333,23 +1737,13 @@ function updateOneLoader(building, placedRoot, belts, dt) {
   } else if (u < 0.58) {
     travel = 1;
     if (!s.busyDrop) {
-      if (hasDropSlot()) {
-        s.dropT = 0;
-        parkClawAtDrop(s);
-        s.held.visible = true;
-        s.held.position.y = -0.065;
-        s.held.scale.setScalar(IO_HELD_SCALE);
-        if (s.clawL) s.clawL.position.x = -0.028;
-        if (s.clawR) s.clawR.position.x = 0.028;
+      if (dropReady() && tryInstantDrop()) {
+        /* return-home phase */
+      } else {
+        s.waitingDrop = true;
+        poseClawIdleAtDropCar(s, linked);
         return;
       }
-      s.waitingDrop = true;
-      s.phase = 0.5 * IO_CYCLE;
-      parkClawAtDrop(s);
-      s.held.visible = true;
-      if (s.clawL) s.clawL.position.x = -0.028;
-      if (s.clawR) s.clawR.position.x = 0.028;
-      return;
     }
     carrying = false;
     jaws = 0.012;
@@ -1367,7 +1761,7 @@ function updateOneLoader(building, placedRoot, belts, dt) {
   s.held.visible = carrying;
   if (carrying) {
     s.held.position.y = heldY;
-    s.held.scale.setScalar(heldScale);
+    s.held.scale.setScalar(IO_HELD_SCALE);
   } else {
     s.held.position.y = -0.065;
     s.held.scale.setScalar(IO_HELD_SCALE);
@@ -1375,6 +1769,54 @@ function updateOneLoader(building, placedRoot, belts, dt) {
   if (s.clawL) s.clawL.position.x = -jaws;
   if (s.clawR) s.clawR.position.x = jaws;
 }
+
+function ensureClawHitProxy(s) {
+  if (!s?.rig || s.hitProxy?.parent) return;
+  const hitProxy = mesh(
+    box(),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+  );
+  hitProxy.name = "clawHitProxy";
+  hitProxy.userData.clawHitProxy = true;
+  hitProxy.position.set(0, 0.38, 0.52);
+  hitProxy.scale.set(0.28, 0.42, 0.95);
+  s.rig.add(hitProxy);
+  s.hitProxy = hitProxy;
+  s.rig.userData.isCableClaw = true;
+}
+
+/** Animate claws on this machine (each bound to its chosen belt). */
+function updateOneLoader(building, placedRoot, belts, dt) {
+  const cars = building.userData.loaderCars;
+  if (!cars?.length) return;
+
+  for (const s of cars) {
+    ensureClawHitProxy(s);
+    const belt = s.linked?.belt;
+    const alive = belt?.parent && belt.userData?.beltRecord;
+    if (!alive) {
+      // Try rebind by saved placeKey if belt was rebuilt
+      const key = s.linked?.beltKey;
+      const found = key ? belts.find((b) => b.userData?.placeKey === key) : null;
+      if (found && isBeltNearMachine(building, found)) {
+        linkClawToBelt(building, s, found);
+      } else {
+        clearClawLink(s);
+        continue;
+      }
+    } else {
+      linkClawToBelt(building, s, belt);
+    }
+    updateOneCableCar(s, building, placedRoot, s.linked, dt);
+  }
+}
+
+let _cargoIdSeq = 1;
+let _meterClock = 0;
 
 /**
  * Sync adjacency, animate cable-cars, and advance cargo on belts.
@@ -1387,15 +1829,20 @@ export function updateBuildingBeltIO(placedRoot, dt) {
 
   const belts = [];
   const machines = [];
+  const meters = [];
   for (const c of kids) {
     const id = c.userData?.buildingId;
     if (id === "conveyor" && c.userData.beltRecord) belts.push(c);
     else if (id === "furnace" || id === "craftingTable") machines.push(c);
+    else if (id === "beltMeter") meters.push(c);
   }
 
   // Move cargo first so drop slots can free up before claws decide
   updateBeltCargo(placedRoot, belts, dt);
   for (const m of machines) updateOneLoader(m, placedRoot, belts, dt);
+
+  _meterClock += Math.max(0, dt);
+  for (const m of meters) updateOneBeltMeter(m, placedRoot, belts, _meterClock, dt);
 }
 
 const BELT_YELLOW = 0xe0a84a;
@@ -1647,9 +2094,250 @@ export function makeBeltEndCap() {
   return g;
 }
 
+/** 测速仪 — 贴传送带放置，统计最近 1 秒通过的货物个数 */
+export function makeBeltMeter() {
+  const g = new THREE.Group();
+  g.name = "beltMeter";
+  g.userData.buildingId = "beltMeter";
+  g.userData.label = "测速仪";
+
+  const body = mat(C.panel, { metalness: 0.4, roughness: 0.45 });
+  const frame = mat(C.accent, { metalness: 0.45, roughness: 0.4 });
+  const dark = mat(C.ironDark, { metalness: 0.5, roughness: 0.4 });
+  const eye = matGlow(C.cyan, { emissive: C.cyan, nightMax: 0.55, roughness: 0.25 });
+
+  // Hex pad
+  add(g, mesh(hexPrism(), body), 0, 0.03, 0, 0.72, 0.06, 0.72);
+  add(g, mesh(hexRing(), frame), 0, 0.065, 0, 0.74, 0.02, 0.74);
+
+  // Head yaws toward the adjacent belt (+Z = sensor direction)
+  const head = new THREE.Group();
+  head.name = "meterHead";
+  g.add(head);
+  add(head, mesh(box(), dark), 0, 0.28, -0.06, 0.1, 0.44, 0.1);
+  add(head, mesh(box(), frame), 0, 0.48, 0.12, 0.06, 0.06, 0.36);
+  add(head, mesh(cyl(10), eye), 0, 0.48, 0.32, 0.09, 0.08, 0.09).rotation.x = Math.PI / 2;
+
+  // Readout panel (canvas)
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const panelMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    toneMapped: false,
+  });
+  const panel = mesh(box(), panelMat);
+  panel.position.set(0, 0.34, -0.14);
+  panel.scale.set(0.42, 0.22, 0.02);
+  panel.rotation.x = -0.35;
+  head.add(panel);
+
+  g.userData.footprint = 1;
+  g.userData.meter = {
+    canvas,
+    ctx,
+    tex,
+    panel,
+    head,
+    passes: [],
+    seen: new Map(),
+    rate: 0,
+    label: "—",
+    gateZ: 0,
+    belt: null,
+    rec: null,
+  };
+  paintMeterPanel(g.userData.meter, "—", "个/秒");
+  return g;
+}
+
+function paintMeterPanel(meter, main, sub) {
+  const { ctx, tex, canvas } = meter;
+  if (!ctx) return;
+  const key = main + "|" + sub;
+  if (meter.label === key) return;
+  ctx.fillStyle = "#070c12";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "#2a6a7a";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+  ctx.fillStyle = "#4ec8e0";
+  ctx.font = "bold 56px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(main, canvas.width * 0.5, canvas.height * 0.4);
+  ctx.fillStyle = "#9aabba";
+  ctx.font = "22px Figtree, system-ui, sans-serif";
+  ctx.fillText(sub, canvas.width * 0.5, canvas.height * 0.78);
+  tex.needsUpdate = true;
+  meter.label = key;
+}
+
+function aimMeterAtBelt(building, meter, rec) {
+  if (!meter.head) return;
+  _ioA.copy(rec.a).add(rec.b).multiplyScalar(0.5);
+  _ioInvQ.copy(building.quaternion).invert();
+  _ioB.copy(_ioA).sub(building.position).applyQuaternion(_ioInvQ);
+  const sc = building.scale.x || 1;
+  _ioB.multiplyScalar(1 / sc);
+  _ioC.set(_ioB.x, 0, _ioB.z);
+  if (_ioC.lengthSq() < 1e-8) return;
+  _ioC.normalize();
+  meter.head.rotation.y = Math.atan2(_ioC.x, _ioC.z);
+}
+
+/**
+ * Belt theoretical max (items/sec). Cruise is tuned so saturated flow ≈ BELT_TARGET_RATE
+ * on every edge (local Z speed = rate × pitchInZ).
+ */
+function beltTheoMaxRate(rec) {
+  const pz = pitchInZ(rec);
+  if (!(pz > 1e-8)) return 0;
+  return BELT_TARGET_RATE;
+}
+
+/**
+ * Instant flux from convoy geometry: (gaps / span) × local speed × moving fraction.
+ * Stable on a packed moving belt; null when too few samples.
+ */
+function estimateDensityRate(list, rec) {
+  const zs = [];
+  let movingN = 0;
+  for (const c of list) {
+    if (!c.mesh?.parent || c.mode === "corner") continue;
+    if (!sameBeltRec(c.rec, rec)) continue;
+    zs.push(c.z);
+    if (c.moving !== false) movingN++;
+  }
+  if (zs.length < 2) return null;
+  const pz = pitchInZ(rec);
+  zs.sort((a, b) => a - b);
+  const span = zs[zs.length - 1] - zs[0];
+  if (!(span > pz * 0.45)) return null;
+  const dens = (zs.length - 1) / span;
+  // Use target rate (not cruise×gain) so warmup estimate matches the panel cap
+  return dens * BELT_TARGET_RATE * pz * (movingN / zs.length);
+}
+
+/**
+ * Throughput meter: inter-arrival crossings (accurate) + density assist (stable),
+ * slow EMA + display hysteresis so the panel doesn't flicker every frame.
+ */
+function updateOneBeltMeter(building, placedRoot, belts, now, dt = 1 / 60) {
+  const meter = building.userData.meter;
+  if (!meter) return;
+  if (meter.smoothRate == null) meter.smoothRate = 0;
+  if (meter.lastZ == null) meter.lastZ = new Map();
+  if (!meter.passes) meter.passes = [];
+
+  const hit = findAdjacentBelt(building, belts);
+  if (!hit) {
+    meter.belt = null;
+    meter.rec = null;
+    meter.lastZ.clear();
+    meter.passes.length = 0;
+    meter.rate = 0;
+    meter.smoothRate = 0;
+    meter._disp = null;
+    paintMeterPanel(meter, "—", "无传送带");
+    return;
+  }
+
+  const { belt, rec } = hit;
+  aimMeterAtBelt(building, meter, rec);
+  if (meter.belt !== belt || meter.rec !== rec) {
+    meter.belt = belt;
+    meter.rec = rec;
+    meter.lastZ.clear();
+    meter.passes.length = 0;
+    meter.smoothRate = 0;
+    meter._disp = null;
+    meter._uiAt = 0;
+  }
+
+  const theo = beltTheoMaxRate(rec);
+  const gateZ = 0;
+  const list = placedRoot.userData.beltCargo || [];
+  const alive = new Set();
+
+  for (const c of list) {
+    if (!c.mesh?.parent || c.mode === "corner") continue;
+    if (!sameBeltRec(c.rec, rec)) continue;
+    if (c._cargoId == null) c._cargoId = _cargoIdSeq++;
+    alive.add(c._cargoId);
+
+    const forward = c.forward !== false;
+    const prev = meter.lastZ.get(c._cargoId);
+    if (prev != null && Number.isFinite(prev)) {
+      const crossed = forward ? prev < gateZ && c.z >= gateZ : prev > gateZ && c.z <= gateZ;
+      if (crossed) {
+        const denom = c.z - prev;
+        const frac =
+          Math.abs(denom) > 1e-9 ? THREE.MathUtils.clamp((gateZ - prev) / denom, 0, 1) : 1;
+        meter.passes.push(now - Math.max(0, dt) * (1 - frac));
+      }
+    }
+    meter.lastZ.set(c._cargoId, c.z);
+  }
+  for (const id of [...meter.lastZ.keys()]) {
+    if (!alive.has(id)) meter.lastZ.delete(id);
+  }
+
+  // Keep ~2.5s of crossings; rate = (n−1)/Δt avoids ±1 jumps from a fixed window edge
+  const windowSec = 2.5;
+  while (meter.passes.length && meter.passes[0] < now - windowSec) meter.passes.shift();
+
+  let gateRate = 0;
+  if (meter.passes.length >= 2) {
+    const dur = meter.passes[meter.passes.length - 1] - meter.passes[0];
+    if (dur > 1e-3) gateRate = (meter.passes.length - 1) / dur;
+  }
+
+  // No recent crossing → pull toward 0 (stopped / starved). Threshold > 2× pitch
+  // period so a single junction hiccup doesn't crush a healthy ~6/s reading.
+  const sinceLast = meter.passes.length ? now - meter.passes[meter.passes.length - 1] : Infinity;
+  if (sinceLast > 0.9) {
+    const stall = 1 / Math.max(sinceLast, 1e-3);
+    gateRate = meter.passes.length ? Math.min(gateRate, stall) : 0;
+  }
+
+  // Gate inter-arrival is ground truth; density only warms up before enough passes
+  const dens = estimateDensityRate(list, rec);
+  let raw = gateRate;
+  if (meter.passes.length < 3 && dens != null) {
+    raw = meter.passes.length < 2 ? dens : gateRate * 0.6 + dens * 0.4;
+  }
+
+  const tau = 0.85;
+  const a = 1 - Math.exp(-Math.max(1e-3, dt) / tau);
+  meter.smoothRate += (raw - meter.smoothRate) * a;
+  meter.rate = meter.smoothRate;
+
+  // Throttle panel + hysteresis so 5.9↔6.0 doesn't flicker
+  if (meter._uiAt != null && now - meter._uiAt < 0.12) return;
+  meter._uiAt = now;
+
+  let shown = meter.smoothRate;
+  if (meter._disp != null && Math.abs(shown - meter._disp) < 0.15) {
+    shown = meter._disp;
+  } else {
+    shown = Math.round(shown * 10) / 10;
+    meter._disp = shown;
+  }
+
+  const main = shown < 0.05 ? "0.0" : shown < 10 ? shown.toFixed(1) : String(Math.round(shown));
+  const sub = `个/秒 · 带上限${theo < 10 ? theo.toFixed(1) : Math.round(theo)}`;
+  paintMeterPanel(meter, main, sub);
+}
+
 export const BUILDING_CATALOG = [
   { id: "furnace", label: "电弧熔炉", kind: "smelter", build: makeFurnace },
   { id: "craftingTable", label: "制造台", kind: "assembler", build: makeCraftingTable },
+  { id: "beltMeter", label: "测速仪", kind: "sensor", build: makeBeltMeter },
   { id: "conveyor", label: "传送带", kind: "belt", build: makeConveyorBelt },
 ];
 
@@ -1657,4 +2345,52 @@ export function createBuilding(id) {
   const entry = BUILDING_CATALOG.find((b) => b.id === id);
   if (!entry) return null;
   return entry.build();
+}
+
+/** Debug: pack every belt solid at pitch — meter should read ≈ beltTheoMaxRate. */
+export function stressFillBelts(placedRoot) {
+  if (!placedRoot) return { filled: 0, theo: [] };
+  if (!placedRoot.userData.beltCargo) placedRoot.userData.beltCargo = [];
+  const list = placedRoot.userData.beltCargo;
+  // Clear existing cargo
+  for (const c of [...list]) {
+    c.mesh?.parent?.remove(c.mesh);
+  }
+  list.length = 0;
+
+  const report = [];
+  let filled = 0;
+  for (const child of placedRoot.children) {
+    if (child.userData?.buildingId !== "conveyor" || !child.userData.beltRecord) continue;
+    const rec = child.userData.beltRecord;
+    const pz = pitchInZ(rec);
+    const size = cargoSizeForBelt(rec);
+    const theo = beltTheoMaxRate(rec);
+    for (let z = -0.45; z <= 0.42 + 1e-6; z += pz) {
+      const meshObj = makeCargoMesh(false);
+      meshObj.scale.setScalar(size);
+      placedRoot.add(meshObj);
+      placeCargoOnBelt(meshObj, child, rec, z, size, true);
+      list.push({
+        mesh: meshObj,
+        belt: child,
+        rec,
+        slot: zToSlot(rec, z),
+        z,
+        targetSlot: zToSlot(rec, z),
+        moving: true,
+        forward: true,
+        hot: false,
+        size,
+        _cargoId: _cargoIdSeq++,
+      });
+      filled++;
+    }
+    report.push({ theo: +theo.toFixed(2), pitchZ: +pz.toFixed(4) });
+  }
+  return { filled, theo: report };
+}
+
+export function getBeltSpeedZ() {
+  return BELT_TARGET_RATE;
 }

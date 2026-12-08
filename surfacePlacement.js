@@ -1,5 +1,15 @@
 import * as THREE from "three";
-import { createBuilding, makeBeltJunction } from "./craftProps.js";
+import {
+  createBuilding,
+  makeBeltJunction,
+  addCableCar,
+  canLinkCableCar,
+  getCableCarCount,
+  getCableCarMax,
+  listCableCarLinks,
+  restoreCableCars,
+  removeCableCar,
+} from "./craftProps.js";
 
 const _raycaster = new THREE.Raycaster();
 const _pointer = new THREE.Vector2();
@@ -415,7 +425,7 @@ export function createSurfacePlacement({
     corner.position.copy(vertex).addScaledVector(normal, lift);
     corner.quaternion.copy(_q);
     parent.add(corner);
-    return reach;
+    return { reach, corner };
   }
 
   function relayoutBelt(rec) {
@@ -511,10 +521,16 @@ export function createSurfacePlacement({
       // CCW wedge around the normal — reflex side is skipped (only one bend for 2 belts)
       let wedge = b.ang - a.ang;
       if (wedge < 0) wedge += Math.PI * 2;
-      const reach = addSmoothBend(group, vertex, normal, a.dir, b.dir, wedge, worldWidth, lift);
-      if (!(reach > 0)) continue;
+      const bent = addSmoothBend(group, vertex, normal, a.dir, b.dir, wedge, worldWidth, lift);
+      const reach = bent?.reach || 0;
+      if (!(reach > 0) || !bent?.corner) continue;
       const hitA = findEdgeKeyForDirs(vertex, a.dir);
       const hitB = findEdgeKeyForDirs(vertex, b.dir);
+      // Tag curve so highlight/pick can bind it to the straight segments it joins
+      bent.corner.userData.beltPlaceKeys = [
+        hitA?.rec?.building?.userData?.placeKey,
+        hitB?.rec?.building?.userData?.placeKey,
+      ].filter(Boolean);
       if (hitA) {
         const k = beltEndKey(edgeKey(hitA.rec.a, hitA.rec.b), hitA.which);
         endInsets.set(k, Math.max(endInsets.get(k) || 0, reach));
@@ -683,6 +699,11 @@ export function createSurfacePlacement({
       clearGhost();
       return;
     }
+    // Cable-car / demolish click existing objects — no place ghost
+    if (toolId === "cableCar" || toolId === "demolish") {
+      clearGhost();
+      return;
+    }
     if (ghost?.userData.buildingId === toolId) return;
     clearGhost();
     ghost = createBuilding(toolId);
@@ -692,14 +713,488 @@ export function createSurfacePlacement({
     ghost.visible = false;
   }
 
+  /** Cable-car tool: step1 machine → step2 nearby belt → spawn claw. */
+  let cableCarMachine = null;
+  /** @type {THREE.Object3D[]} */
+  let highlightTargets = [];
+  /** @type {THREE.Group | null} */
+  let highlightOverlay = null;
+
   function setTool(id) {
     toolId = id || null;
     clearBeltAnchor();
+    clearCableCarMachine();
+    clearHighlight();
     if (toolId) ensureGhost();
     else clearGhost();
     canvas.style.cursor = toolId ? "crosshair" : "";
     notifyState();
     return toolId;
+  }
+
+  function clearHighlight() {
+    if (highlightOverlay) {
+      const seen = new Set();
+      highlightOverlay.traverse((obj) => {
+        // Skins share source geometry + shared skin mats — dispose each mat once
+        if (!obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || seen.has(m)) continue;
+          seen.add(m);
+          m.dispose?.();
+        }
+      });
+      highlightOverlay.parent?.remove(highlightOverlay);
+      highlightOverlay = null;
+    }
+    highlightTargets = [];
+  }
+
+  function makeSkinMaterials(colorHex, demolish, inflateS) {
+    const shellMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: demolish ? 0.78 : 0.7,
+      depthWrite: false,
+      side: THREE.BackSide,
+    });
+    const washMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: demolish ? 0.36 : 0.32,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const inflate = new THREE.Matrix4().makeScale(inflateS, inflateS, inflateS);
+    return { shellMat, washMat, inflate };
+  }
+
+  function appendMeshSkin(g, root, meshObj, shellMat, washMat, inflate) {
+    if (!meshObj?.isMesh || !meshObj.geometry) return;
+    meshObj.updateWorldMatrix(true, false);
+    const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const toRoot = invRoot.multiply(meshObj.matrixWorld);
+
+    const shell = new THREE.Mesh(meshObj.geometry, shellMat);
+    shell.userData.skipPick = true;
+    shell.renderOrder = 998;
+    shell.matrixAutoUpdate = false;
+    shell.matrix.copy(toRoot).multiply(inflate);
+    shell.updateMatrixWorld(true);
+    g.add(shell);
+
+    const wash = new THREE.Mesh(meshObj.geometry, washMat);
+    wash.userData.skipPick = true;
+    wash.renderOrder = 999;
+    wash.matrixAutoUpdate = false;
+    wash.matrix.copy(toRoot);
+    wash.updateMatrixWorld(true);
+    g.add(wash);
+  }
+
+  /**
+   * Colored "skin" along real meshes (BackSide shell + FrontSide wash).
+   * Used for demolish (red), cable-car pick (cyan/amber), belts & claws included.
+   */
+  function makeModelSkin(root, obj, colorHex, demolish = false) {
+    const g = new THREE.Group();
+    g.userData.skipPick = true;
+    g.name = "_modelSkin";
+
+    const isBelt = obj.userData?.buildingId === "conveyor";
+    const isClaw = obj.name === "loaderClawRig";
+    const inflateS = isBelt ? 1.18 : isClaw ? 1.12 : 1.09;
+    const { shellMat, washMat, inflate } = makeSkinMaterials(colorHex, demolish, inflateS);
+
+    obj.updateWorldMatrix(true, true);
+    obj.traverse((c) => {
+      if (!c.isMesh || !c.geometry) return;
+      if (c.name === "beltCargo" || c.name === "clawHitProxy") return;
+      if (c.userData?.clawHitProxy || c.userData?.skipPick) return;
+      let p = c.parent;
+      while (p && p !== obj) {
+        if (p.name === "_toolHighlight" || p.name === "_modelSkin") return;
+        p = p.parent;
+      }
+      appendMeshSkin(g, root, c, shellMat, washMat, inflate);
+    });
+
+    // Straight belt highlight also covers tagged curve pieces at both ends
+    if (isBelt) {
+      appendJunctionSkinForBelt(g, root, obj, shellMat, washMat, inflate);
+    }
+
+    return g.children.length ? g : null;
+  }
+
+  /** Skin fillet meshes that belong to this belt's placeKey. */
+  function appendJunctionSkinForBelt(g, root, belt, shellMat, washMat, inflate) {
+    const placeKey = belt.userData?.placeKey;
+    const rec = belt.userData?.beltRecord;
+    if (!placeKey || !rec) return;
+    const ends = [vertKey(rec.a), vertKey(rec.b)];
+    for (const vKey of ends) {
+      const jg = junctions.get(vKey);
+      if (!jg) continue;
+      jg.traverse((c) => {
+        if (!c.isMesh || !c.geometry) return;
+        let owner = c;
+        while (owner && owner !== jg) {
+          if (owner.userData?.beltPlaceKeys) break;
+          owner = owner.parent;
+        }
+        const keys = owner?.userData?.beltPlaceKeys;
+        if (!keys?.includes(placeKey)) return;
+        appendMeshSkin(g, root, c, shellMat, washMat, inflate);
+      });
+    }
+  }
+
+  function setHighlight(buildings, colorFor, demolish = false) {
+    const list = (Array.isArray(buildings) ? buildings : [buildings]).filter(Boolean);
+    if (
+      highlightTargets.length === list.length &&
+      list.every((b, i) => b === highlightTargets[i]) &&
+      highlightOverlay?.userData?.demolish === !!demolish
+    ) {
+      return;
+    }
+    clearHighlight();
+    const root = getPlacedRoot?.();
+    if (!list.length || !root) return;
+
+    highlightTargets = list;
+    highlightOverlay = new THREE.Group();
+    highlightOverlay.name = "_toolHighlight";
+    highlightOverlay.userData.skipPick = true;
+    highlightOverlay.userData.demolish = !!demolish;
+    for (const b of list) {
+      const hex =
+        typeof colorFor === "function"
+          ? colorFor(b)
+          : demolish
+            ? 0xff2d20
+            : b.userData?.buildingId === "conveyor"
+              ? 0xffc14a
+              : b.name === "loaderClawRig"
+                ? 0x5ee0ff
+                : 0x4ec8e0;
+      const skin = makeModelSkin(root, b, hex, demolish);
+      if (skin) highlightOverlay.add(skin);
+    }
+    root.add(highlightOverlay);
+  }
+
+  function clearCableCarMachine() {
+    cableCarMachine = null;
+    clearHighlight();
+    notifyState();
+  }
+
+  function isDemolishable(obj) {
+    if (!obj?.userData?.placedBuilding || !obj.userData.placeKey) return false;
+    const id = obj.userData.buildingId;
+    return id === "furnace" || id === "craftingTable" || id === "beltMeter" || id === "conveyor";
+  }
+
+  function demolishLabel(obj) {
+    if (!obj) return "";
+    if (obj.name === "loaderClawRig" || obj.userData?.isCableClaw) return "一辆缆车夹爪";
+    const id = obj.userData?.buildingId;
+    if (id === "conveyor") return "一条传送带";
+    if (id === "furnace") return "电弧熔炉";
+    if (id === "craftingTable") return "制造台";
+    if (id === "beltMeter") return "测速仪";
+    return obj.userData?.label || "建筑";
+  }
+
+  /** Walk up to the claw rig if this hit is on a claw / hit-proxy. */
+  function findClawRig(hitObj) {
+    let obj = hitObj;
+    while (obj) {
+      if (obj.name === "loaderClawRig" || obj.userData?.isCableClaw) return obj;
+      if (obj.userData?.placedBuilding || obj.parent == null) break;
+      obj = obj.parent;
+    }
+    return null;
+  }
+
+  function distPointToSegSq(p, a, b) {
+    _p2.copy(b).sub(a);
+    const len2 = _p2.lengthSq();
+    if (len2 < 1e-12) return p.distanceToSquared(a);
+    _p1.copy(p).sub(a);
+    const t = Math.max(0, Math.min(1, _p1.dot(_p2) / len2));
+    _c.copy(a).addScaledVector(_p2, t);
+    return _c.distanceToSquared(p);
+  }
+
+  /** Curved junction mesh → nearest belt segment that meets at that vertex. */
+  function resolveBeltFromJunction(junctionGroup, hitPointWorld, root) {
+    const vKey = junctionGroup.userData?.junctionKey;
+    if (!vKey || !hitPointWorld || !root) return null;
+    const local = hitPointWorld.clone();
+    root.worldToLocal(local);
+    let best = null;
+    let bestD = Infinity;
+    for (const rec of beltRecords.values()) {
+      if (vertKey(rec.a) !== vKey && vertKey(rec.b) !== vKey) continue;
+      const d = distPointToSegSq(local, rec.a, rec.b);
+      if (d < bestD) {
+        bestD = d;
+        best = rec.building;
+      }
+    }
+    return best?.userData?.beltRecord ? best : null;
+  }
+
+  function findJunctionGroup(hitObj) {
+    let obj = hitObj;
+    while (obj) {
+      if (obj.name === "beltJunctionGroup") return obj;
+      if (obj.userData?.placedBuilding || obj.parent == null) break;
+      obj = obj.parent;
+    }
+    return null;
+  }
+
+  function resolvePlacedRoot(hitObj, root, hitPointWorld = null) {
+    if (!hitObj || !root) return null;
+    if (hitObj.userData?.skipPick || hitObj.name === "_toolHighlight") return null;
+
+    // Cargo on a belt → demolish/select that belt segment
+    if (hitObj.name === "beltCargo" || hitObj.userData?.buildingId === "beltCargo") {
+      const list = root.userData.beltCargo || [];
+      const entry = list.find((c) => c.mesh === hitObj || c.mesh === hitObj.parent);
+      if (entry?.belt && isDemolishable(entry.belt)) return entry.belt;
+    }
+
+    // Curve / fillet at a join → pick the nearest straight segment at that vertex
+    const junction = findJunctionGroup(hitObj);
+    if (junction) {
+      const belt = resolveBeltFromJunction(junction, hitPointWorld, root);
+      if (belt) return belt;
+    }
+
+    let obj = hitObj;
+    while (obj && obj.parent && obj.parent !== root) {
+      if (obj.name === "beltJunctionGroup") {
+        const belt = resolveBeltFromJunction(obj, hitPointWorld, root);
+        if (belt) return belt;
+        return null;
+      }
+      if (obj.name === "_toolHighlight") return null;
+      if (isDemolishable(obj)) return obj;
+      obj = obj.parent;
+    }
+    if (obj && isDemolishable(obj)) return obj;
+    return null;
+  }
+
+  function pickPlaced(event, predicate) {
+    const root = getPlacedRoot?.();
+    if (!root) return null;
+    updatePointer(event);
+    _raycaster.setFromCamera(_pointer, camera);
+    const hits = _raycaster.intersectObjects(root.children, true);
+    for (const hit of hits) {
+      if (hit.object?.userData?.skipPick) continue;
+      const resolved = resolvePlacedRoot(hit.object, root, hit.point);
+      if (resolved && predicate(resolved)) return resolved;
+      // Fallback: walk to direct child under root (machines / belts)
+      let obj = hit.object;
+      while (obj && obj.parent && obj.parent !== root) obj = obj.parent;
+      if (obj && predicate(obj)) return obj;
+    }
+    return null;
+  }
+
+  function pickMachine(event) {
+    const root = getPlacedRoot?.();
+    if (!root) return null;
+    updatePointer(event);
+    _raycaster.setFromCamera(_pointer, camera);
+    const hits = _raycaster.intersectObjects(root.children, true);
+    // Prefer fat claw hit-proxies → parent machine (much easier to click)
+    for (const hit of hits) {
+      if (hit.object?.userData?.skipPick) continue;
+      const claw = findClawRig(hit.object);
+      if (claw?.parent) {
+        const id = claw.parent.userData?.buildingId;
+        if (id === "furnace" || id === "craftingTable") return claw.parent;
+      }
+    }
+    return pickPlaced(
+      event,
+      (obj) => obj.userData?.buildingId === "furnace" || obj.userData?.buildingId === "craftingTable"
+    );
+  }
+
+  function pickBelt(event) {
+    return pickPlaced(
+      event,
+      (obj) => obj.userData?.buildingId === "conveyor" && obj.userData?.beltRecord
+    );
+  }
+
+  function previewCableCar(event) {
+    const root = getPlacedRoot?.();
+    if (!root) {
+      canPlace = false;
+      clearHighlight();
+      return;
+    }
+
+    if (!cableCarMachine) {
+      const machine = pickMachine(event);
+      const ok = !!(machine && getCableCarCount(machine) < getCableCarMax());
+      canPlace = ok;
+      // Cyan skin on machine + its claws
+      setHighlight(ok ? machine : null, () => 0x4ec8e0, false);
+      return;
+    }
+
+    // Machine stays cyan; valid belt gets amber skin (same mesh-skin style)
+    const belt = pickBelt(event);
+    const ok = !!(belt && canLinkCableCar(cableCarMachine, belt));
+    canPlace = ok;
+    if (ok) {
+      setHighlight([cableCarMachine, belt], (b) =>
+        b.userData?.buildingId === "conveyor" ? 0xffc14a : 0x4ec8e0
+      );
+    } else {
+      setHighlight([cableCarMachine], () => 0x4ec8e0);
+    }
+  }
+
+  function commitCableCar(event) {
+    const root = getPlacedRoot?.();
+    if (!root) return null;
+
+    if (!cableCarMachine) {
+      const machine = pickMachine(event);
+      if (!machine || getCableCarCount(machine) >= getCableCarMax()) return null;
+      cableCarMachine = machine;
+      setHighlight(machine);
+      notifyState();
+      return { ok: true, phase: "belt" };
+    }
+
+    const belt = pickBelt(event);
+    if (!belt || !canLinkCableCar(cableCarMachine, belt)) return null;
+    const result = addCableCar(cableCarMachine, belt);
+    if (result.ok) {
+      onPlace?.(cableCarMachine);
+      // Selection finished → drop highlight and return to "pick machine"
+      clearCableCarMachine();
+    }
+    return result;
+  }
+
+  function getCableCarPhase() {
+    if (toolId !== "cableCar") return null;
+    return cableCarMachine ? "belt" : "machine";
+  }
+
+  function pickDemolishTarget(event) {
+    const root = getPlacedRoot?.();
+    if (!root) return null;
+    updatePointer(event);
+    _raycaster.setFromCamera(_pointer, camera);
+    const hits = _raycaster.intersectObjects(root.children, true);
+    // Claws first (large hit proxy) — demolish one cable-car without deleting the machine
+    for (const hit of hits) {
+      if (hit.object?.userData?.skipPick) continue;
+      const claw = findClawRig(hit.object);
+      if (claw) return claw;
+    }
+    return pickPlaced(event, isDemolishable);
+  }
+
+  function getDemolishHoverLabel() {
+    if (toolId !== "demolish" || !highlightTargets.length) return null;
+    return demolishLabel(highlightTargets[0]);
+  }
+
+  function removePlacedObject(obj) {
+    const root = getPlacedRoot?.();
+    if (!root || !obj) return false;
+
+    // Single claw
+    if (obj.name === "loaderClawRig" || obj.userData?.isCableClaw) {
+      const building = obj.parent;
+      const ok = removeCableCar(building, obj);
+      if (ok) building.userData.cableCarCount = getCableCarCount(building);
+      return ok;
+    }
+
+    if (!obj.userData?.placeKey) return false;
+    const key = obj.userData.placeKey;
+    const id = obj.userData.buildingId;
+
+    if (id === "conveyor") {
+      const rec = obj.userData.beltRecord;
+      const ka = rec ? vertKey(rec.a) : null;
+      const kb = rec ? vertKey(rec.b) : null;
+
+      // Drop cargo riding this segment
+      const list = root.userData.beltCargo || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const c = list[i];
+        if (c.belt === obj || c.rec === rec) {
+          c.mesh?.parent?.remove(c.mesh);
+          list.splice(i, 1);
+        }
+      }
+
+      // Detach claws aimed at this belt
+      for (const child of root.children) {
+        const cars = child.userData?.loaderCars;
+        if (!cars?.length) continue;
+        for (let i = cars.length - 1; i >= 0; i--) {
+          const s = cars[i];
+          if (s.linked?.belt === obj || s.linked?.beltKey === key) {
+            s.rig?.parent?.remove(s.rig);
+            cars.splice(i, 1);
+          }
+        }
+        child.userData.cableCarCount = cars.length;
+      }
+
+      beltRecords.delete(key);
+      occupied.delete(key);
+      root.remove(obj);
+      if (ka) refreshJunction(ka, root);
+      if (kb) refreshJunction(kb, root);
+      return true;
+    }
+
+    // One cell building (furnace / table / meter)
+    occupied.delete(key);
+    for (const s of obj.userData.loaderCars || []) s.rig?.parent?.remove(s.rig);
+    root.remove(obj);
+    return true;
+  }
+
+  function previewDemolish(event) {
+    const target = pickDemolishTarget(event);
+    canPlace = !!target;
+    setHighlight(target || null, () => 0xff3b30, true);
+    notifyState();
+  }
+
+  function commitDemolish(event) {
+    const target = pickDemolishTarget(event);
+    if (!target) return null;
+    clearHighlight();
+    const ok = removePlacedObject(target);
+    if (ok) onPlace?.(target);
+    notifyState();
+    return ok ? target : null;
   }
 
   function getTool() {
@@ -845,6 +1340,14 @@ export function createSurfacePlacement({
 
   function preview(event) {
     if (!toolId) return;
+    if (toolId === "cableCar") {
+      previewCableCar(event);
+      return;
+    }
+    if (toolId === "demolish") {
+      previewDemolish(event);
+      return;
+    }
     ensureGhost();
     if (!ghost) return;
     const planet = getPlanet?.();
@@ -984,6 +1487,16 @@ export function createSurfacePlacement({
 
   function commitClick(event) {
     preview(event);
+    if (toolId === "cableCar") {
+      commitCableCar(event);
+      preview(event);
+      return;
+    }
+    if (toolId === "demolish") {
+      commitDemolish(event);
+      preview(event);
+      return;
+    }
     if (toolId === "conveyor") {
       if (!beltAnchor) {
         const c = ghost?.userData?.beltPickCorner;
@@ -1037,6 +1550,10 @@ export function createSurfacePlacement({
       clearBeltAnchor();
       return;
     }
+    if (cableCarMachine) {
+      clearCableCarMachine();
+      return;
+    }
     setTool(null);
   }
 
@@ -1048,6 +1565,8 @@ export function createSurfacePlacement({
   function dispose() {
     clearGhost();
     clearBeltAnchor();
+    cableCarMachine = null;
+    clearHighlight();
     canvas.removeEventListener("pointermove", onPointerMove);
     canvas.removeEventListener("pointerdown", onPointerDown);
     canvas.removeEventListener("pointerup", onPointerUp);
@@ -1099,7 +1618,7 @@ export function createSurfacePlacement({
           fullLength: rec.fullLength,
           lift: rec.lift,
         });
-      } else if (id === "furnace" || id === "craftingTable") {
+      } else if (id === "furnace" || id === "craftingTable" || id === "beltMeter") {
         buildings.push({
           id,
           placeKey: c.userData.placeKey,
@@ -1111,6 +1630,8 @@ export function createSurfacePlacement({
           slotCenter: c.userData.slotCenter?.toArray?.() || null,
           slotNormal: c.userData.slotNormal?.toArray?.() || null,
           slotCorners: (c.userData.slotCorners || []).map((p) => p.toArray()),
+          cableCars: id === "beltMeter" ? 0 : getCableCarCount(c),
+          cableLinks: id === "beltMeter" ? [] : listCableCarLinks(c),
         });
       }
     }
@@ -1152,6 +1673,11 @@ export function createSurfacePlacement({
     }
     root.add(building);
     occupied.add(data.placeKey);
+    // Cable cars restored after belts exist (see restoreLayout)
+    if (data.id === "furnace" || data.id === "craftingTable") {
+      building.userData._pendingCableLinks = data.cableLinks || null;
+      building.userData._pendingCableCars = data.cableCars;
+    }
     return building;
   }
 
@@ -1215,6 +1741,43 @@ export function createSurfacePlacement({
         refreshJunction(kb, root);
       }
     }
+
+    // Claw links need belt meshes — map placeKey → conveyor object
+    const beltByKey = new Map();
+    for (const c of root.children) {
+      if (c.userData?.buildingId === "conveyor" && c.userData.placeKey) {
+        beltByKey.set(c.userData.placeKey, c);
+      }
+    }
+    for (const c of root.children) {
+      const id = c.userData?.buildingId;
+      if (id !== "furnace" && id !== "craftingTable") continue;
+      const links = c.userData._pendingCableLinks;
+      const n = c.userData._pendingCableCars;
+      delete c.userData._pendingCableLinks;
+      delete c.userData._pendingCableCars;
+      if (links?.length) {
+        restoreCableCars(c, links, beltByKey);
+      } else if (n == null) {
+        // Legacy auto-loader: one claw on nearest adjacent belt
+        for (const belt of beltByKey.values()) {
+          if (canLinkCableCar(c, belt)) {
+            addCableCar(c, belt);
+            break;
+          }
+        }
+      } else if (n > 0) {
+        let left = n;
+        for (const belt of beltByKey.values()) {
+          while (left > 0 && canLinkCableCar(c, belt)) {
+            addCableCar(c, belt);
+            left--;
+          }
+          if (left <= 0) break;
+        }
+      }
+    }
+
     onPlace?.(root);
     notifyState();
     return true;
@@ -1224,6 +1787,8 @@ export function createSurfacePlacement({
     setTool,
     getTool,
     getBeltPhase,
+    getCableCarPhase,
+    getDemolishHoverLabel,
     dispose,
     clearOccupied,
     clearGhost,
