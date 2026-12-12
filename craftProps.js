@@ -583,23 +583,20 @@ const _ioM = new THREE.Matrix4();
 const _ioQ = new THREE.Quaternion();
 const IO_VERT_EPS = 0.012;
 /**
- * Saturated belt target (items/sec) shown on the meter.
- * Cruise uses a small gain so junction waits still land near this rate.
+ * Design: 4 machines × 1 claw × 1.5/s = 6/s → exactly one full belt.
+ * Cruise slightly above 6 so bends still let those 4 keep the line packed.
  */
 const BELT_TARGET_RATE = 6;
-/** How many full-speed claws are needed to saturate one belt. */
-const CLAW_SATURATE_COUNT = 4;
-/**
- * One drop per round-trip. Slightly slower than belt/4 so three claws (~4.2/s)
- * still leave gaps when the line is near the 6/s cap; four are needed to pack.
- */
-const IO_CYCLE = (CLAW_SATURATE_COUNT / BELT_TARGET_RATE) * 1.12;
-/** Compensates junction dead time so metered full belt lands nearer the 6/s cap. */
-const BELT_SPEED_GAIN = 1.22;
-/**
- * Corner arc uses N equal cells spanning the fillet (≈ one cargo pitch each).
- * N = round(φ / pitchAngle) so spacing stays even — never a leftover stub to φ.
- */
+/** Claws (machines) needed to keep one belt full. */
+const CLAWS_TO_FILL_BELT = 4;
+/** One claw per machine — four machines saturate a belt. */
+const CLAWS_PER_MACHINE = 1;
+/** Claw period = 1/1.5 s. */
+const IO_CYCLE = CLAWS_TO_FILL_BELT / BELT_TARGET_RATE;
+/** Cruise / target — keeps packed flow near 6 after corner handoffs. */
+const BELT_SPEED_GAIN = 1.2;
+/** Corner matches boosted cruise tangential speed. */
+const CORNER_SPEED_GAIN = 1;
 const IO_DROP_DUR = 0.38; // unused (instant drop); kept for reference
 const IO_HELD_SCALE = 0.032 * 1.75 * 2;
 
@@ -695,8 +692,8 @@ function createClawLoader(building, index) {
   rig.add(hitProxy);
 
   rig.userData.isCableClaw = true;
-  // Slight yaw offset so parallel claws on the same belt don't fully overlap
-  const lane = (index - (CLAW_SATURATE_COUNT - 1) * 0.5) * 0.05;
+  // Single claw per machine sits on center lane
+  const lane = 0;
 
   return {
     version: 7,
@@ -711,7 +708,8 @@ function createClawLoader(building, index) {
     hitProxy,
     hot,
     lane,
-    phase: (index / CLAW_SATURATE_COUNT) * IO_CYCLE,
+    // Stagger so four machines on one belt don't drop in lockstep
+    phase: (index * 0.37 + Math.random() * 0.2) * IO_CYCLE,
     busyDrop: false,
     waitingDrop: false,
     dropT: null,
@@ -740,7 +738,12 @@ export function getCableCarCount(building) {
 }
 
 export function getCableCarMax() {
-  return CLAW_SATURATE_COUNT;
+  return CLAWS_PER_MACHINE;
+}
+
+/** How many single-claw machines fill one belt. */
+export function getMachinesToFillBelt() {
+  return CLAWS_TO_FILL_BELT;
 }
 
 /** Serialize links: [{ beltKey }] */
@@ -779,19 +782,19 @@ export function isBeltNearMachine(building, belt) {
 export function canLinkCableCar(building, belt) {
   const id = building?.userData?.buildingId;
   if (id !== "furnace" && id !== "craftingTable") return false;
-  if (getCableCarCount(building) >= CLAW_SATURATE_COUNT) return false;
+  if (getCableCarCount(building) >= CLAWS_PER_MACHINE) return false;
   if (!belt?.userData?.beltRecord) return false;
   return isBeltNearMachine(building, belt);
 }
 
 /**
- * Machine + belt → spawn one claw. Caps at CLAW_SATURATE_COUNT per machine.
+ * Machine + belt → spawn one claw. One claw per machine; four machines fill a belt.
  */
 export function addCableCar(building, belt) {
   if (!canLinkCableCar(building, belt)) {
     return {
       ok: false,
-      reason: getCableCarCount(building) >= CLAW_SATURATE_COUNT ? "max" : "bad-link",
+      reason: getCableCarCount(building) >= CLAWS_PER_MACHINE ? "max" : "bad-link",
       count: getCableCarCount(building),
     };
   }
@@ -811,7 +814,7 @@ export function restoreCableCars(building, beltKeys, beltByKey) {
     const s = cars.pop();
     s?.rig?.parent?.remove(s.rig);
   }
-  const keys = (beltKeys || []).slice(0, CLAW_SATURATE_COUNT);
+  const keys = (beltKeys || []).slice(0, CLAWS_PER_MACHINE);
   for (const entry of keys) {
     const k = typeof entry === "string" ? entry : entry?.beltKey;
     const beltObj = beltByKey?.get?.(k);
@@ -1123,7 +1126,6 @@ function isSlotFree(list, rec, slot, ignore = null) {
       continue;
     }
     if (!sameBeltRec(o.rec, rec)) continue;
-    if (o.slot === slot || o.targetSlot === slot) return false;
     const oz = Number.isFinite(o.z) ? o.z : slotToZ(rec, o.slot);
     if (Math.abs(oz - z) < need) return false;
   }
@@ -1183,7 +1185,8 @@ function spawnBeltCargo(placedRoot, belt, rec, fromLocalZ, hot, size) {
     slot,
     z,
     targetSlot: slot,
-    moving: true,
+    slotProg: 0,
+    moving: false,
     forward: true,
     hot,
     size: sz,
@@ -1340,8 +1343,43 @@ function cornerPitchAngle(rec, R) {
   return beltPitch(rec) / Math.max(1e-6, R);
 }
 
+/** Glide steps across fillet ≈ arcLength/pitch. */
+function cornerStepCount(φ, packθ) {
+  if (!(packθ > 1e-8) || !(φ > 1e-8)) return 1;
+  return Math.max(1, Math.round(φ / packθ));
+}
+
+/** Fixed cells on arc including entry (0) and exit hold (last). */
+function cornerSlotCount(φ, packθ) {
+  return cornerStepCount(φ, packθ) + 1;
+}
+
+/** Uniform Δθ so last cell lands on φ. */
+function cornerStepAngle(φ, packθ) {
+  return φ / cornerStepCount(φ, packθ);
+}
+
+function cornerIndexOf(corner, packθ) {
+  if (corner.k != null) return corner.k;
+  const step = cornerStepAngle(corner.φ, packθ);
+  return Math.round((corner.t || 0) / Math.max(1e-8, step));
+}
+
+function cornerSlotFree(list, c, nextK) {
+  const packθ = cornerPitchAngle(c.rec, c.corner.R);
+  for (const o of list) {
+    if (o === c || o.mode !== "corner" || !o.corner || !o.mesh?.parent) continue;
+    if (!sameBeltRec(o.rec, c.rec)) continue;
+    if (o.corner.next?.belt !== c.corner.next?.belt) continue;
+    const ok = cornerIndexOf(o.corner, packθ);
+    if (ok === nextK) return false;
+    if (o.moving && o.corner.targetK === nextK) return false;
+  }
+  return true;
+}
+
 /**
- * Blocking Z on the source belt. Mouth occupied until cargo has traveled one pitch on the arc.
+ * Blocking Z on the source belt. Mouth occupied until one pitch into the arc.
  */
 function cargoBlockZ(o) {
   if (o.mode === "corner" && o.corner) {
@@ -1440,7 +1478,6 @@ function lastSlotBeforeLimit(rec, limitZ, forward) {
 
 /**
  * May start the fillet once the previous cargo has cleared one pitch on the arc.
- * Does NOT wait for the next belt — cargo is allowed onto the curve.
  */
 function canEnterCorner(c, next, list) {
   for (const o of list) {
@@ -1477,10 +1514,11 @@ function transferToNext(c, next) {
 }
 
 /**
- * BASELINE good feel: git tag belt-baseline-20260329t / cache ?v=20260329t
- * Straight belts: continuous cruise with hard one-pitch spacing + catch-up.
- * Drop/insert still only on fixed lattice cells when that cell is clear.
- * (Discrete cell-glide + dual occupancy was causing whole-belt stop-go on drops.)
+ * Design rules:
+ * - Belt cruise = 6/s (constant tangential speed on straight & corner)
+ * - Fixed one-pitch spacing via hitch (convoy never closes tighter)
+ * - Items already on the line keep moving with the leader — no per-cell stop-go
+ * - Claws only drop when the fixed drop cell is clear (see canClawDrop)
  */
 function updateBeltCargo(placedRoot, belts, dt) {
   const list = placedRoot.userData.beltCargo;
@@ -1522,15 +1560,15 @@ function updateBeltCargo(placedRoot, belts, dt) {
   }
 
   function stepStraight(c) {
-    if (!Number.isFinite(c.z)) c.z = slotToZ(c.rec, c.slot ?? 0);
+    if (!Number.isFinite(c.z)) c.z = slotToZ(c.rec, c.slot ?? zToSlot(c.rec, 0));
     const forward = c.forward !== false;
     const pz = pitchInZ(c.rec);
     const speed = beltSpeedZ(c.rec);
     const next = findNextBelt(belts, c.rec, forward);
     const cornerZ = next ? filletEntryZ(c.rec, next, forward) : null;
     const limitZ = cornerZ != null ? cornerZ : tipZ * (forward ? 1 : -1);
-    const endSlot = lastSlotBeforeLimit(c.rec, limitZ, forward);
-    const endZ = slotToZ(c.rec, endSlot);
+    // Geometric mouth / tip — continuous, not snapped to a rest cell
+    const endZ = cornerZ != null ? cornerZ : tipZ * (forward ? 1 : -1);
 
     const atEnd = forward ? c.z >= endZ - 1e-5 : c.z <= endZ + 1e-5;
 
@@ -1540,9 +1578,10 @@ function updateBeltCargo(placedRoot, belts, dt) {
         placeCargoOnCorner(c.mesh, c.corner, c.size);
         return;
       }
+      // Only stop when the bend mouth is not ready — claw will also wait upstream
       c.moving = false;
-      c.slot = endSlot;
-      c.targetSlot = endSlot;
+      c.slot = zToSlot(c.rec, c.z);
+      c.targetSlot = c.slot;
       poseStraight(c, forward);
       return;
     }
@@ -1560,45 +1599,50 @@ function updateBeltCargo(placedRoot, belts, dt) {
         return;
       }
       c.moving = false;
-      c.slot = endSlot;
-      c.targetSlot = endSlot;
+      c.slot = zToSlot(c.rec, c.z);
+      c.targetSlot = c.slot;
       poseStraight(c, forward);
       return;
     }
 
-    // Front already updated this frame → pack exactly one pitch behind it.
-    // Catch up when gap > pitch (same cruise speed never closes holes from drops).
+    // Hitch convoy: exact one-pitch behind leader (fixed interval).
+    // Allow one frame of leader travel so a moving pack stays hitched at cruise.
     const ahead = nearestVisualAhead(c);
     const zBefore = c.z;
     if (ahead) {
       const packZ = forward ? ahead.cargo.z - pz : ahead.cargo.z + pz;
-      const catchUp = speed * 2.4 * dt;
-      if (forward) c.z = Math.min(packZ, c.z + catchUp);
-      else c.z = Math.max(packZ, c.z - catchUp);
-      // Soft snap when nearly packed so spacing stays visually exact
-      if (Math.abs(c.z - packZ) <= pz * 0.04) c.z = packZ;
+      const gap = ahead.dz;
+      if (gap <= pz + speed * dt + 1e-6) {
+        c.z = packZ;
+        c.moving = ahead.cargo.moving !== false;
+      } else {
+        // Close excess gap gently so spacing returns without stomping
+        const boost = 1 + 0.25 * Math.min(1, (gap - pz) / pz);
+        const step = speed * boost * dt;
+        if (forward) c.z = Math.min(packZ, Math.min(endZ, c.z + step));
+        else c.z = Math.max(packZ, Math.max(endZ, c.z - step));
+        c.moving = true;
+      }
     } else {
       if (forward) c.z = Math.min(endZ, c.z + speed * dt);
       else c.z = Math.max(endZ, c.z - speed * dt);
+      c.moving = Math.abs(c.z - zBefore) > 1e-8;
     }
+
     if (forward) c.z = Math.min(endZ, c.z);
     else c.z = Math.max(endZ, c.z);
 
     c.slot = zToSlot(c.rec, c.z);
     c.targetSlot = c.slot;
-    c.moving = Math.abs(c.z - zBefore) > 1e-8;
     poseStraight(c, forward);
   }
 
-  /**
-   * Corners: same catch-up packing on the arc (one pitch angle behind the leader).
-   */
   function stepCorner(c) {
     if (c.mode !== "corner" || !c.corner) return;
     const next = c.corner.next;
     const R = Math.max(1e-6, c.corner.R);
     const packθ = cornerPitchAngle(c.rec, R);
-    const ω = packθ / period;
+    const ω = (packθ / period) * CORNER_SPEED_GAIN;
 
     if (c.corner.t >= c.corner.φ - 1e-5) {
       c.corner.t = c.corner.φ;
@@ -1614,19 +1658,19 @@ function updateBeltCargo(placedRoot, belts, dt) {
     const ahead = nearestCornerAhead(c, list);
     const tBefore = c.corner.t;
     if (ahead) {
-      const packT = ahead.cargo.corner.t - packθ;
-      const catchUp = ω * 2.4 * dt;
-      if (packT >= c.corner.t) {
-        c.corner.t = Math.min(c.corner.φ, Math.min(packT, c.corner.t + catchUp));
+      const packT = Math.max(0, ahead.cargo.corner.t - packθ);
+      const gap = ahead.dθ;
+      if (gap <= packθ + ω * dt + 1e-6) {
+        c.corner.t = Math.min(c.corner.φ, packT);
+        c.moving = ahead.cargo.moving !== false;
       } else {
-        // Too close — sit exactly one pitch behind
-        c.corner.t = Math.max(0, packT);
-      }
-      if (Math.abs(c.corner.t - Math.max(0, packT)) <= packθ * 0.04) {
-        c.corner.t = Math.max(0, Math.min(c.corner.φ, packT));
+        const boost = 1 + 0.25 * Math.min(1, (gap - packθ) / packθ);
+        c.corner.t = Math.min(c.corner.φ, Math.min(packT, c.corner.t + ω * boost * dt));
+        c.moving = true;
       }
     } else {
       c.corner.t = Math.min(c.corner.φ, c.corner.t + ω * dt);
+      c.moving = true;
     }
 
     if (c.corner.t >= c.corner.φ - 1e-5) {
@@ -1640,7 +1684,7 @@ function updateBeltCargo(placedRoot, belts, dt) {
       return;
     }
 
-    c.moving = Math.abs(c.corner.t - tBefore) > 1e-8;
+    if (c.moving == null) c.moving = Math.abs(c.corner.t - tBefore) > 1e-8;
     placeCargoOnCorner(c.mesh, c.corner, c.size);
   }
 
@@ -1674,8 +1718,7 @@ function poseClawIdleAtDropCar(s, linked) {
 }
 
 /**
- * One drop per round-trip (IO_CYCLE). Max ≈ belt/4 so four claws fill a belt;
- * parked wait only when the drop cell is blocked.
+ * One drop per IO_CYCLE (1.5/s). Four machines × one claw = belt 6/s when drops stay clear.
  */
 function updateOneCableCar(s, building, placedRoot, linked, dt) {
   if (!linked) return;
@@ -2219,8 +2262,8 @@ function estimateDensityRate(list, rec) {
   const span = zs[zs.length - 1] - zs[0];
   if (!(span > pz * 0.45)) return null;
   const dens = (zs.length - 1) / span;
-  // Use target rate (not cruise×gain) so warmup estimate matches the panel cap
-  return dens * BELT_TARGET_RATE * pz * (movingN / zs.length);
+  // Use actual cruise so warmup tracks gate crossings (gain included)
+  return dens * beltCruiseRate() * pz * (movingN / zs.length);
 }
 
 /**

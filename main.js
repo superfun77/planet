@@ -20,7 +20,7 @@ import {
   updateBuildingWorkAnim,
   stressFillBelts,
   getCableCarMax,
-} from "./craftProps.js?v=20260329t";
+} from "./craftProps.js?v=20260330d";
 import { createSurfacePlacement } from "./surfacePlacement.js";
 import { DEFAULT_LAYOUT } from "./defaultLayout.js";
 
@@ -246,12 +246,12 @@ function refreshPlaceHint() {
   } else if (tool === "beltMeter") {
     placeHintEl.textContent = "放置模式：测速仪 · 点传送带旁的陆地格子，显示每秒通过量 · Esc 取消";
   } else if (tool === "cableCar") {
-    const max = getCableCarMax?.() ?? 4;
+    const max = getCableCarMax?.() ?? 1;
     const phase = placement.getCableCarPhase?.();
     placeHintEl.textContent =
       phase === "belt"
-        ? `缆车：已选机器 → 再点旁边一段传送带生成夹爪（同机最多 ${max}）· Esc 重选机器`
-        : `缆车：先点熔炉/制造台，再点传送带；生成后高亮会清除，可继续下一辆（同机最多 ${max}）· Esc 取消`;
+        ? `缆车：已选机器 → 再点旁边一段传送带挂夹爪（每机 ${max} 个；4 机满一条 6/s 带）· Esc 重选机器`
+        : `缆车：先点熔炉/制造台，再点传送带；每机 ${max} 爪，4 机刚好铺满一条带 · Esc 取消`;
   } else if (tool === "conveyor") {
     const phase = placement.getBeltPhase?.();
     placeHintEl.textContent =
@@ -356,7 +356,7 @@ window.addEventListener("keydown", (e) => {
 window.__FORGE_SAVE_DEFAULT__ = saveLayoutAsDefault;
 window.__FORGE_LOAD_DEFAULT__ = applyDefaultLayout;
 window.__FORGE_DUMP_LAYOUT__ = () => placement.serializeLayout();
-/** Pack all belts solid — meter should approach 带上限 (~6.5/s). */
+/** Pack all belts solid — meter should approach 带上限 (~6/s). */
 window.__FORGE_STRESS_BELT__ = () => stressFillBelts(placedRoot);
 
 const btnSoccer = document.getElementById("btn-soccer");

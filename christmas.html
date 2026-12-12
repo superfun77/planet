@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>圣诞星 · Christmas Planet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg0: #0a0610;
+      --bg1: #160e18;
+      --ink: #fff6f0;
+      --muted: #c4a8b0;
+      --accent: #e8b84a;
+      --berry: #d62839;
+      --pine: #2d6a4f;
+      --panel: rgba(18, 10, 16, 0.72);
+      --line: rgba(255, 230, 220, 0.14);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg0);
+      color: var(--ink);
+      font-family: Figtree, system-ui, sans-serif;
+    }
+
+    #app {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background:
+        radial-gradient(900px 520px at 18% 12%, rgba(214, 40, 57, 0.18), transparent 58%),
+        radial-gradient(800px 480px at 82% 78%, rgba(45, 106, 79, 0.16), transparent 55%),
+        radial-gradient(700px 420px at 50% 100%, rgba(232, 184, 74, 0.1), transparent 50%),
+        linear-gradient(165deg, var(--bg0), var(--bg1));
+    }
+
+    #app::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+      background: radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.4) 100%);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      position: relative;
+      z-index: 1;
+    }
+
+    #loading {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 5;
+      padding: 12px 18px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--accent);
+      font-size: 13px;
+      pointer-events: none;
+      display: none;
+    }
+
+    .hud {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      padding: clamp(18px, 3vw, 36px);
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      z-index: 3;
+    }
+
+    .brand { max-width: 440px; pointer-events: auto; }
+
+    .brand h1 {
+      font-family: Fraunces, Georgia, serif;
+      font-weight: 700;
+      font-size: clamp(32px, 4.4vw, 52px);
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      color: var(--ink);
+      text-shadow: 0 2px 28px rgba(214, 40, 57, 0.28);
+    }
+
+    .brand p {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.55;
+      max-width: 42ch;
+    }
+
+    .brand a {
+      color: var(--accent);
+      text-decoration: none;
+      border-bottom: 1px solid rgba(232, 184, 74, 0.35);
+    }
+
+    .brand a:hover { border-bottom-color: var(--accent); }
+
+    .freq {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .freq label {
+      font-size: 12px;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+
+    .freq button, .controls button {
+      pointer-events: auto;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 8px 12px;
+      font: 500 13px Figtree, system-ui, sans-serif;
+      cursor: pointer;
+    }
+
+    .freq button.active, .controls button.active {
+      border-color: rgba(232, 184, 74, 0.55);
+      background: rgba(232, 184, 74, 0.14);
+      color: #ffe7a8;
+    }
+
+    .catalog {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      max-height: 42vh;
+      overflow: auto;
+    }
+
+    .catalog h2 {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .catalog ul { list-style: none; }
+
+    .catalog li {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 0;
+      font-size: 13px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .catalog .kind {
+      color: var(--muted);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+    }
+
+    .controls {
+      justify-self: end;
+      align-self: end;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    .hint {
+      justify-self: start;
+      align-self: end;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+      max-width: min(420px, 70vw);
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="c"></canvas>
+    <div id="loading">生成圣诞星…</div>
+    <div class="hud">
+      <div class="brand">
+        <h1>Christmas Planet</h1>
+        <p>专属圣诞星：节日地表、聚落与巨树。工业物流请回 <a href="./index.html">Forge Planet</a>。</p>
+        <div class="freq" id="freq-row">
+          <label>细分频率</label>
+          <button type="button" data-f="10">10</button>
+          <button type="button" data-f="15" class="active">15</button>
+          <button type="button" data-f="20">20</button>
+          <span id="face-count"></span>
+        </div>
+        <div class="catalog">
+          <h2>星球统计</h2>
+          <ul id="biome-stats"></ul>
+        </div>
+      </div>
+      <div></div>
+      <div class="controls">
+        <button id="btn-spin" class="active" type="button">自转·公转</button>
+        <button id="btn-wire" type="button">线框</button>
+        <a href="./index.html" style="pointer-events:auto">
+          <button type="button">工业星球</button>
+        </a>
+      </div>
+      <div class="hint">拖拽环视 · 滚轮远近 · 这是独立的圣诞星，不含传送带工厂</div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="./christmasMain.js?v=1"></script>
+</body>
+</html>
