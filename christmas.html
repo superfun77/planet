@@ -4,20 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>圣诞星 · Christmas Planet</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg0: #0a0610;
-      --bg1: #160e18;
-      --ink: #fff6f0;
-      --muted: #c4a8b0;
-      --accent: #e8b84a;
-      --berry: #d62839;
-      --pine: #2d6a4f;
-      --panel: rgba(18, 10, 16, 0.72);
-      --line: rgba(255, 230, 220, 0.14);
+      --bg0: #07060c;
+      --bg1: #12101a;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -27,19 +17,33 @@
       height: 100%;
       overflow: hidden;
       background: var(--bg0);
-      color: var(--ink);
-      font-family: Figtree, system-ui, sans-serif;
     }
 
     #app {
       position: relative;
       width: 100%;
       height: 100%;
+      isolation: isolate;
       background:
-        radial-gradient(900px 520px at 18% 12%, rgba(214, 40, 57, 0.18), transparent 58%),
-        radial-gradient(800px 480px at 82% 78%, rgba(45, 106, 79, 0.16), transparent 55%),
-        radial-gradient(700px 420px at 50% 100%, rgba(232, 184, 74, 0.1), transparent 50%),
-        linear-gradient(165deg, var(--bg0), var(--bg1));
+        radial-gradient(1200px 700px at 8% 12%, rgba(255, 90, 150, 0.22), transparent 55%),
+        radial-gradient(1000px 640px at 92% 20%, rgba(90, 110, 255, 0.2), transparent 52%),
+        radial-gradient(900px 560px at 70% 92%, rgba(80, 220, 190, 0.14), transparent 50%),
+        radial-gradient(700px 480px at 40% 40%, rgba(255, 200, 120, 0.08), transparent 48%),
+        linear-gradient(168deg, #080414 0%, #160e24 48%, #0a0814 100%);
+    }
+
+    #app::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 42% 36% at 22% 28%, rgba(255, 160, 210, 0.1), transparent 70%),
+        radial-gradient(ellipse 38% 34% at 78% 62%, rgba(140, 160, 255, 0.1), transparent 68%),
+        radial-gradient(ellipse 48% 42% at 58% 48%, rgba(255, 214, 170, 0.06), transparent 70%),
+        radial-gradient(ellipse 70% 60% at 50% 55%, transparent 40%, rgba(0, 0, 0, 0.28) 100%);
+      animation: hazeDrift 18s ease-in-out infinite alternate;
     }
 
     #app::after {
@@ -48,7 +52,48 @@
       inset: 0;
       pointer-events: none;
       z-index: 2;
-      background: radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.4) 100%);
+      background:
+        linear-gradient(180deg, rgba(5, 4, 10, 0.18), transparent 18%, transparent 78%, rgba(5, 4, 10, 0.32)),
+        radial-gradient(ellipse at center, transparent 42%, rgba(0, 0, 0, 0.38) 100%);
+    }
+
+    #stars, #snow {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      overflow: hidden;
+    }
+
+    .star {
+      position: absolute;
+      width: 2px;
+      height: 2px;
+      border-radius: 50%;
+      background: rgba(255, 246, 236, 0.85);
+      box-shadow: 0 0 6px rgba(255, 236, 210, 0.35);
+      animation: twinkle var(--dur, 3.2s) ease-in-out infinite;
+      animation-delay: var(--delay, 0s);
+      opacity: 0.35;
+    }
+
+    .star.lg {
+      width: 3px;
+      height: 3px;
+      background: #ffe7c2;
+    }
+
+    .flake {
+      position: absolute;
+      top: -8%;
+      width: var(--size, 3px);
+      height: var(--size, 3px);
+      border-radius: 50%;
+      background: rgba(255, 248, 240, var(--alpha, 0.55));
+      filter: blur(var(--blur, 0px));
+      animation: snowfall var(--dur, 12s) linear infinite;
+      animation-delay: var(--delay, 0s);
+      will-change: transform;
     }
 
     canvas {
@@ -62,177 +107,97 @@
 
     #loading {
       position: absolute;
-      left: 50%;
-      top: 50%;
-      transform: translate(-50%, -50%);
+      inset: 0;
       z-index: 5;
-      padding: 12px 18px;
-      border-radius: 999px;
-      background: var(--panel);
-      border: 1px solid var(--line);
-      color: var(--accent);
-      font-size: 13px;
       pointer-events: none;
       display: none;
+      background: rgba(7, 6, 12, 0.25);
     }
 
-    .hud {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      padding: clamp(18px, 3vw, 36px);
-      display: grid;
-      grid-template-rows: auto 1fr auto;
-      z-index: 3;
+    /* keep hooks for JS without visible UI chrome */
+    #face-count,
+    #biome-stats,
+    #stat-land,
+    #stat-ocean,
+    #stat-decor,
+    #freq-row,
+    #btn-spin,
+    #btn-wire {
+      display: none !important;
     }
 
-    .brand { max-width: 440px; pointer-events: auto; }
-
-    .brand h1 {
-      font-family: Fraunces, Georgia, serif;
-      font-weight: 700;
-      font-size: clamp(32px, 4.4vw, 52px);
-      letter-spacing: -0.03em;
-      line-height: 1.05;
-      color: var(--ink);
-      text-shadow: 0 2px 28px rgba(214, 40, 57, 0.28);
+    @keyframes twinkle {
+      0%, 100% { opacity: 0.2; transform: scale(0.85); }
+      50% { opacity: 0.9; transform: scale(1.15); }
     }
 
-    .brand p {
-      margin-top: 10px;
-      color: var(--muted);
-      font-size: 14px;
-      line-height: 1.55;
-      max-width: 42ch;
+    @keyframes snowfall {
+      0% { transform: translate3d(0, -10vh, 0); }
+      100% { transform: translate3d(var(--drift, 40px), 110vh, 0); }
     }
 
-    .brand a {
-      color: var(--accent);
-      text-decoration: none;
-      border-bottom: 1px solid rgba(232, 184, 74, 0.35);
-    }
-
-    .brand a:hover { border-bottom-color: var(--accent); }
-
-    .freq {
-      margin-top: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .freq label {
-      font-size: 12px;
-      color: var(--muted);
-      letter-spacing: 0.04em;
-    }
-
-    .freq button, .controls button {
-      pointer-events: auto;
-      border: 1px solid var(--line);
-      background: rgba(255, 255, 255, 0.04);
-      color: var(--ink);
-      border-radius: 999px;
-      padding: 8px 12px;
-      font: 500 13px Figtree, system-ui, sans-serif;
-      cursor: pointer;
-    }
-
-    .freq button.active, .controls button.active {
-      border-color: rgba(232, 184, 74, 0.55);
-      background: rgba(232, 184, 74, 0.14);
-      color: #ffe7a8;
-    }
-
-    .catalog {
-      margin-top: 16px;
-      padding: 12px 14px;
-      border-radius: 16px;
-      background: var(--panel);
-      border: 1px solid var(--line);
-      max-height: 42vh;
-      overflow: auto;
-    }
-
-    .catalog h2 {
-      font-size: 12px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 8px;
-    }
-
-    .catalog ul { list-style: none; }
-
-    .catalog li {
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 4px 0;
-      font-size: 13px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-    }
-
-    .catalog .kind {
-      color: var(--muted);
-      font-size: 11px;
-      letter-spacing: 0.04em;
-    }
-
-    .controls {
-      justify-self: end;
-      align-self: end;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      pointer-events: auto;
-    }
-
-    .hint {
-      justify-self: start;
-      align-self: end;
-      padding: 8px 14px;
-      border-radius: 999px;
-      background: var(--panel);
-      border: 1px solid var(--line);
-      font-size: 12px;
-      color: var(--muted);
-      max-width: min(420px, 70vw);
+    @keyframes hazeDrift {
+      from { opacity: 0.85; transform: scale(1); }
+      to { opacity: 1; transform: scale(1.03); }
     }
   </style>
 </head>
 <body>
   <div id="app">
+    <div id="stars" aria-hidden="true"></div>
+    <div id="snow" aria-hidden="true"></div>
     <canvas id="c"></canvas>
-    <div id="loading">生成圣诞星…</div>
-    <div class="hud">
-      <div class="brand">
-        <h1>Christmas Planet</h1>
-        <p>专属圣诞星：节日地表、聚落与巨树。工业物流请回 <a href="./index.html">Forge Planet</a>。</p>
-        <div class="freq" id="freq-row">
-          <label>细分频率</label>
-          <button type="button" data-f="10">10</button>
-          <button type="button" data-f="15" class="active">15</button>
-          <button type="button" data-f="20">20</button>
-          <span id="face-count"></span>
-        </div>
-        <div class="catalog">
-          <h2>星球统计</h2>
-          <ul id="biome-stats"></ul>
-        </div>
-      </div>
-      <div></div>
-      <div class="controls">
-        <button id="btn-spin" class="active" type="button">自转·公转</button>
-        <button id="btn-wire" type="button">线框</button>
-        <a href="./index.html" style="pointer-events:auto">
-          <button type="button">工业星球</button>
-        </a>
-      </div>
-      <div class="hint">拖拽环视 · 滚轮远近 · 这是独立的圣诞星，不含传送带工厂</div>
+    <div id="loading"></div>
+
+    <!-- Invisible hooks so christmasMain.js keeps working -->
+    <div id="face-count"></div>
+    <ul id="biome-stats"></ul>
+    <b id="stat-land"></b>
+    <b id="stat-ocean"></b>
+    <b id="stat-decor"></b>
+    <div id="freq-row">
+      <button type="button" data-f="10"></button>
+      <button type="button" data-f="15"></button>
+      <button type="button" data-f="20" class="active"></button>
     </div>
+    <button id="btn-spin" class="active" type="button"></button>
+    <button id="btn-wire" type="button"></button>
   </div>
+
+  <script>
+    (() => {
+      const stars = document.getElementById("stars");
+      const snow = document.getElementById("snow");
+      if (stars) {
+        for (let i = 0; i < 120; i++) {
+          const s = document.createElement("span");
+          s.className = "star" + (i % 8 === 0 ? " lg" : "");
+          s.style.left = Math.random() * 100 + "%";
+          s.style.top = Math.random() * 100 + "%";
+          s.style.setProperty("--dur", 2.2 + Math.random() * 4.2 + "s");
+          s.style.setProperty("--delay", Math.random() * 5 + "s");
+          if (i % 5 === 0) s.style.background = "rgba(255, 180, 220, 0.9)";
+          else if (i % 7 === 0) s.style.background = "rgba(180, 210, 255, 0.9)";
+          stars.appendChild(s);
+        }
+      }
+      if (snow) {
+        for (let i = 0; i < 42; i++) {
+          const f = document.createElement("span");
+          f.className = "flake";
+          const size = 1.5 + Math.random() * 3.5;
+          f.style.left = Math.random() * 100 + "%";
+          f.style.setProperty("--size", size + "px");
+          f.style.setProperty("--dur", 9 + Math.random() * 14 + "s");
+          f.style.setProperty("--delay", -Math.random() * 16 + "s");
+          f.style.setProperty("--drift", -30 + Math.random() * 60 + "px");
+          f.style.setProperty("--alpha", 0.25 + Math.random() * 0.55);
+          f.style.setProperty("--blur", Math.random() > 0.7 ? "1px" : "0px");
+          snow.appendChild(f);
+        }
+      }
+    })();
+  </script>
 
   <script type="importmap">
   {
@@ -242,6 +207,6 @@
     }
   }
   </script>
-  <script type="module" src="./christmasMain.js?v=1"></script>
+  <script type="module" src="./christmasMain.js?v=20261212u"></script>
 </body>
 </html>

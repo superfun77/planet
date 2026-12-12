@@ -314,12 +314,16 @@ export function attachAreaGlow(parent, kind = "prop", scale = 1) {
   };
 
   if (kind === "town") {
-    const d = 1.45 * scale;
-    addPl(0, 0.48 * scale, 0, warm, 1.35, d);
-    addPl(0.18 * scale, 0.4 * scale, -0.12 * scale, 0xffb070, 0.55, d * 0.75);
+    const d = 2.0 * scale;
+    addPl(0, 0.48 * scale, 0, warm, 2.35, d);
+    addPl(0.18 * scale, 0.4 * scale, -0.12 * scale, 0xffb070, 1.15, d * 0.85);
+    addPl(-0.14 * scale, 0.36 * scale, 0.1 * scale, 0xff88aa, 0.85, d * 0.7);
+    addPl(0.05 * scale, 0.55 * scale, 0.16 * scale, 0x88e0ff, 0.7, d * 0.6);
   } else {
-    // village — single warm spill
-    addPl(0, 0.42 * scale, 0, warm, 1.1, 1.25 * scale);
+    // village — warmer twin spill + candy accent
+    addPl(0, 0.42 * scale, 0, warm, 1.85, 1.65 * scale);
+    addPl(0.12 * scale, 0.34 * scale, 0.08 * scale, 0xffd0a0, 0.8, 1.2 * scale);
+    addPl(-0.1 * scale, 0.38 * scale, -0.06 * scale, 0xff77aa, 0.55, 1.0 * scale);
   }
 
   return lights;
@@ -362,10 +366,15 @@ export function collectNightLights(root) {
 const _n = new THREE.Vector3();
 
 function nightFactor(dayDot) {
-  // dayDot > 0 ≈ sunlit; ramp lights near terminator → night
-  if (dayDot >= 0.22) return 0;
-  let night = Math.min(1, (0.22 - dayDot) / 0.35);
-  return night * night * (3 - 2 * night);
+  // Flashier Noël: keep a base twinkle even on the day side
+  if (dayDot >= 0.55) return 0.28;
+  if (dayDot >= 0.15) {
+    const edge = (0.55 - dayDot) / 0.4;
+    return 0.28 + edge * edge * (3 - 2 * edge) * 0.45;
+  }
+  let night = Math.min(1, (0.15 - dayDot) / 0.32);
+  night = night * night * (3 - 2 * night);
+  return 0.55 + night * 0.45;
 }
 
 /**
@@ -392,8 +401,9 @@ export function updateNightLights(decorRoot, sunWorldDir, planetQuat) {
 
     _n.copy(s.normal).applyQuaternion(planetQuat).normalize();
     const night = nightFactor(_n.dot(sunWorldDir));
-    const twinkle = 0.92 + Math.sin(t + i * 1.7) * 0.08;
-    const glow = night * twinkle;
+    const twinkle = 0.82 + Math.sin(t * 2.4 + i * 1.7) * 0.18;
+    const spark = 0.9 + Math.sin(t * 5.1 + i * 2.3) * 0.1;
+    const glow = night * twinkle * spark;
     const lit = glow > 0.02;
 
     if (mats?.length) {

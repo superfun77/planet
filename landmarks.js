@@ -380,6 +380,66 @@ export function makeFestiveGazebo() {
   return g;
 }
 
+/** 和好长椅 — 吵架后的道歉：槲寄生、花束、道歉信、并排坐着的两人 */
+export function makeSorryBench() {
+  const g = new THREE.Group();
+  g.name = "sorryBench";
+
+  // bench
+  addMesh(g, geo("sbSeat", () => new THREE.BoxGeometry(0.55, 0.05, 0.2)), mat(C.cocoaLite), 0, 0.18, 0);
+  addMesh(g, geo("sbBack", () => new THREE.BoxGeometry(0.55, 0.18, 0.04)), mat(C.cocoa), 0, 0.28, -0.08);
+  [-1, 1].forEach((s) => {
+    addMesh(g, geo("sbLeg", () => new THREE.BoxGeometry(0.04, 0.18, 0.04)), mat(C.cocoa), s * 0.22, 0.09, 0.06);
+    addMesh(g, geo("sbLeg2", () => new THREE.BoxGeometry(0.04, 0.18, 0.04)), mat(C.cocoa), s * 0.22, 0.09, -0.06);
+  });
+
+  function sitter(x, coat, lean) {
+    const p = new THREE.Group();
+    addMesh(p, geo("sbBody", () => new THREE.SphereGeometry(0.07, 8, 8)), mat(coat), 0, 0.08, 0.02, 0.95, 1.1, 0.85);
+    addMesh(p, geo("sbHead", () => new THREE.SphereGeometry(0.045, 8, 8)), mat(C.cream), 0, 0.18, 0.03);
+    addMesh(p, geo("sbScarf", () => new THREE.TorusGeometry(0.04, 0.012, 6, 12)), mat(C.gold), 0, 0.14, 0.03).rotation.x =
+      Math.PI / 2.2;
+    p.position.set(x, 0.22, 0.02);
+    p.rotation.z = lean;
+    g.add(p);
+  }
+  sitter(-0.12, C.pine, 0.12);
+  sitter(0.12, C.cranberry, -0.12);
+  // hands meeting
+  addMesh(g, geo("sbHands", () => new THREE.SphereGeometry(0.025, 6, 6)), mat(C.cream), 0, 0.28, 0.08, 1.5, 0.55, 0.7);
+
+  // mistletoe arch above
+  addMesh(g, geo("sbArch", () => new THREE.TorusGeometry(0.22, 0.018, 6, 18, Math.PI)), mat(C.pineLite), 0, 0.55, -0.02).rotation.set(
+    Math.PI,
+    0,
+    0
+  );
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i / 4) * Math.PI;
+    addMesh(
+      g,
+      geo("sbBerry", () => new THREE.SphereGeometry(0.015, 6, 6)),
+      mat(C.snow),
+      Math.cos(a) * 0.2,
+      0.55 + Math.sin(a) * 0.2,
+      0
+    );
+  }
+
+  // apology letter + bouquet on the side
+  addMesh(g, geo("sbLetter", () => new THREE.BoxGeometry(0.08, 0.015, 0.06)), mat(C.cream), -0.28, 0.22, 0.08);
+  addMesh(g, geo("sbSeal", () => new THREE.SphereGeometry(0.015, 6, 6)), mat(C.berry, { emissive: C.berry, emissiveIntensity: 0.25 }), -0.28, 0.24, 0.08);
+  addMesh(g, geo("sbWrap", () => new THREE.ConeGeometry(0.04, 0.1, 6)), mat(C.icing), 0.3, 0.28, 0.05);
+  addMesh(g, geo("sbRose", () => new THREE.SphereGeometry(0.025, 6, 6)), mat(C.berry), 0.3, 0.34, 0.05);
+
+  // mended heart pedestal behind
+  addMesh(g, geo("sbHeartL", () => new THREE.SphereGeometry(0.04, 8, 8)), mat(C.berry, { emissive: C.berry, emissiveIntensity: 0.2 }), -0.03, 0.48, -0.16);
+  addMesh(g, geo("sbHeartR", () => new THREE.SphereGeometry(0.04, 8, 8)), mat(C.cranberry, { emissive: C.cranberry, emissiveIntensity: 0.18 }), 0.03, 0.48, -0.16);
+  addMesh(g, geo("sbSeam", () => new THREE.BoxGeometry(0.01, 0.1, 0.03)), mat(C.goldLite, { metalness: 0.65, emissive: C.goldLite, emissiveIntensity: 0.3 }), 0, 0.46, -0.14);
+
+  return g;
+}
+
 export const LANDMARK_CATALOG = [
   {
     id: "grandFir",

@@ -1,24 +1,35 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { createSoccerBall, goldbergFaceCount } from "./pentagonSphere.js";
-import { biomeLabel } from "./planetBiomes.js";
+import { createSoccerBall, goldbergFaceCount } from "./pentagonSphere.js?v=20261212u";
+import { biomeLabel } from "./planetBiomes.js?v=20261212u";
 import {
   createOrbitSystem,
   updateOrbitSystem,
   getPlanetWorldPosition,
   getSunDirectionTowardPlanet,
-} from "./orbitSystem.js";
-import { decorateFaces, PROP_CATALOG } from "./christmasProps.js";
+} from "./orbitSystem.js?v=20261212u";
+import { decorateFaces, PROP_CATALOG } from "./christmasProps.js?v=20261212u";
 import {
   createMegaChristmasTree,
   updateMegaTree,
-} from "./megaChristmasTree.js";
-import { updateNightLights } from "./settlements.js";
+} from "./megaChristmasTree.js?v=20261212u";
+import { updateNightLights } from "./settlements.js?v=20261212u";
+import {
+  createNoelAtmosphere,
+  updateNoelAtmosphere,
+} from "./christmasAtmosphere.js?v=20261212u";
+import {
+  createDreamSpace,
+  updateDreamSpace,
+} from "./christmasSpace.js?v=20261212u";
 
 const canvas = document.getElementById("c");
 const loadingEl = document.getElementById("loading");
 const faceCountEl = document.getElementById("face-count");
 const biomeStatsEl = document.getElementById("biome-stats");
+const statLandEl = document.getElementById("stat-land");
+const statOceanEl = document.getElementById("stat-ocean");
+const statDecorEl = document.getElementById("stat-decor");
 const freqRow = document.getElementById("freq-row");
 const btnSpin = document.getElementById("btn-spin");
 const btnWire = document.getElementById("btn-wire");
@@ -35,10 +46,26 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.98;
+renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0610);
+// Transparent clear so the HTML pastel nebula backdrop shows through
+scene.background = null;
+scene.fog = new THREE.FogExp2(0x160e28, 0.0028);
+renderer.setClearColor(0x000000, 0);
+
+// Soft dream fill — pastel, low contrast
+const noelFill = new THREE.AmbientLight(0x6a4578, 0.38);
+scene.add(noelFill);
+const noelRim = new THREE.DirectionalLight(0xffd0e8, 0.28);
+noelRim.position.set(-7, 5, 5);
+scene.add(noelRim);
+const noelCool = new THREE.DirectionalLight(0xb8c8ff, 0.22);
+noelCool.position.set(6, 2, -4);
+scene.add(noelCool);
+const noelParty = new THREE.PointLight(0xff88bb, 0.4, 40, 2);
+noelParty.position.set(14, 3, 4);
+scene.add(noelParty);
 
 const camera = new THREE.PerspectiveCamera(
   40,
@@ -60,15 +87,20 @@ controls.panSpeed = 0.55;
 const orbit = createOrbitSystem({
   semiMajorAxis: 18,
   planetRadius: PLANET_RADIUS,
+  mood: "dream",
 });
 scene.add(orbit);
+
+const dreamSpace = createDreamSpace({ seed: 41 });
+scene.add(dreamSpace);
 
 let planet = null;
 let christmasDecor = null;
 let megaTree = null;
+let noelAtmosphere = null;
 let wireframe = false;
 let autoOrbit = true;
-let frequency = 15;
+let frequency = 20;
 
 const _planetPos = new THREE.Vector3();
 const _prevPlanetPos = new THREE.Vector3();
@@ -109,7 +141,7 @@ function updateZoomLimits() {
 }
 
 function updateBiomeStats(slots) {
-  if (!biomeStatsEl || !slots) return;
+  if (!slots) return;
   const counts = {};
   slots.forEach((s) => {
     counts[s.biome] = (counts[s.biome] || 0) + 1;
@@ -117,14 +149,15 @@ function updateBiomeStats(slots) {
   const land = slots.filter((s) => s.land).length;
   const ocean = slots.length - land;
   const decorN = christmasDecor?.children?.length ?? 0;
+  if (statLandEl) statLandEl.textContent = String(land);
+  if (statOceanEl) statOceanEl.textContent = String(ocean);
+  if (statDecorEl) statDecorEl.textContent = String(decorN);
+  if (!biomeStatsEl) return;
   const rows = Object.entries(counts)
     .sort((a, b) => b[1] - a[1])
     .map(([id, n]) => `<li><span class="kind">${biomeLabel(id)}</span>${n}</li>`)
     .join("");
   biomeStatsEl.innerHTML = `
-    <li><span class="kind">陆地</span>${land}</li>
-    <li><span class="kind">海洋</span>${ocean}</li>
-    <li><span class="kind">装饰</span>${decorN}</li>
     <li><span class="kind">图鉴</span>${PROP_CATALOG.length}</li>
     ${rows}
   `;
@@ -133,7 +166,7 @@ function updateBiomeStats(slots) {
 function rebuild() {
   if (loadingEl) {
     loadingEl.style.display = "block";
-    loadingEl.textContent = `生成圣诞星（约 ${10 * frequency * frequency + 2} 面）…`;
+    loadingEl.textContent = "";
   }
 
   requestAnimationFrame(() => {
@@ -156,6 +189,7 @@ function rebuild() {
       planet = null;
       christmasDecor = null;
       megaTree = null;
+      noelAtmosphere = null;
     }
 
     planet = createSoccerBall({
@@ -164,6 +198,35 @@ function rebuild() {
       frequency,
       theme: "christmas",
     });
+    // Soft candy halo hugging the surface
+    const candyHalo = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(PLANET_RADIUS * 1.02, 3),
+      new THREE.MeshBasicMaterial({
+        color: 0xffb8de,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.BackSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    candyHalo.name = "candyHalo";
+    candyHalo.userData.skipPick = true;
+    planet.add(candyHalo);
+    const mintHalo = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(PLANET_RADIUS * 1.045, 2),
+      new THREE.MeshBasicMaterial({
+        color: 0xa8e8ff,
+        transparent: true,
+        opacity: 0.1,
+        side: THREE.BackSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    mintHalo.name = "mintHalo";
+    mintHalo.userData.skipPick = true;
+    planet.add(mintHalo);
     orbit.userData.planetMount.add(planet);
 
     megaTree = createMegaChristmasTree({
@@ -175,16 +238,22 @@ function rebuild() {
 
     christmasDecor = decorateFaces(planet.userData.faceSlots, {
       seed: 11,
-      scale: 1,
+      scale: 1.08,
       frequency,
-      keepOutZones: [{ normal: TREE_AXIS.clone(), cosKeepOut: 0.9 }],
+      density: 1.55,
+      keepOutZones: [{ normal: TREE_AXIS.clone(), cosKeepOut: 0.88 }],
     });
     planet.add(christmasDecor);
 
+    noelAtmosphere = createNoelAtmosphere(PLANET_RADIUS, { seed: 27 });
+    planet.add(noelAtmosphere);
+
     const { total } = goldbergFaceCount(frequency);
-    if (faceCountEl) faceCountEl.textContent = `共 ${total} 面`;
+    if (faceCountEl) faceCountEl.textContent = total.toLocaleString("en-US");
     updateZoomLimits();
     updateBiomeStats(planet.userData.faceSlots);
+    frameCameraOnHero();
+    cameraLocalReady = true;
     if (loadingEl) loadingEl.style.display = "none";
   });
 }
@@ -210,17 +279,19 @@ btnWire?.addEventListener("click", () => {
   rebuild();
 });
 
-function frameCameraOnSunPlanetLine(viewDist = 5.5) {
+/** Soft hero framing: tree readable, not top-down. */
+function frameCameraOnHero(viewDist = 5.4) {
   getPlanetWorldPosition(orbit, _planetPos);
-  const sun = orbit.userData.sun;
-  if (sun) sun.getWorldPosition(_camOffset);
-  else _camOffset.set(0, 0, 0);
-  _camOffset.subVectors(_planetPos, _camOffset);
-  if (_camOffset.lengthSq() < 1e-8) _camOffset.set(1, 0, 0);
-  _camOffset.normalize();
+  if (orbit?.userData?.planetMount) {
+    orbit.userData.planetMount.getWorldQuaternion(_planetQuat);
+  }
+  _camOffset.copy(TREE_AXIS).applyQuaternion(_planetQuat).normalize();
+  // Blend with a side vector so the canopy reads in profile
+  _sunDir.set(1, 0.15, 0.35).normalize().applyQuaternion(_planetQuat);
+  _camOffset.lerp(_sunDir, 0.42).normalize();
   const dist = Math.max(viewDist, controls.minDistance);
-  controls.target.copy(_planetPos);
-  camera.position.copy(_planetPos).addScaledVector(_camOffset, -dist);
+  controls.target.copy(_planetPos).addScaledVector(_camOffset, PLANET_RADIUS * 0.15);
+  camera.position.copy(_planetPos).addScaledVector(_camOffset, dist);
   controls.update();
   syncCameraLocalOffset();
 }
@@ -237,17 +308,33 @@ function animate() {
     rotation: autoOrbit,
   });
 
-  if (megaTree) updateMegaTree(megaTree, t, dt);
-
   getPlanetWorldPosition(orbit, _planetPos);
   orbit.userData.planetMount.getWorldQuaternion(_planetQuat);
+
+  if (megaTree) updateMegaTree(megaTree, t, dt);
+  if (noelAtmosphere) updateNoelAtmosphere(noelAtmosphere, t, dt);
+  if (dreamSpace) updateDreamSpace(dreamSpace, t, dt, _planetPos);
+  if (noelParty) {
+    noelParty.intensity = 0.32 + Math.sin(t * 2.2) * 0.18;
+    noelParty.position.x = _planetPos.x + 12 + Math.sin(t * 0.35) * 4;
+    noelParty.position.y = _planetPos.y + 3;
+    noelParty.position.z = _planetPos.z + 2 + Math.cos(t * 0.4) * 5;
+  }
+  if (planet?.userData?.sharedMat) {
+    planet.userData.sharedMat.emissiveIntensity = 0.14 + Math.sin(t * 0.7) * 0.05;
+  }
+  const candyHalo = planet?.getObjectByName("candyHalo");
+  if (candyHalo?.material) {
+    candyHalo.material.opacity = 0.22 + Math.sin(t * 0.55) * 0.08;
+  }
+
   if (christmasDecor) {
     getSunDirectionTowardPlanet(orbit, _sunDir);
     updateNightLights(christmasDecor, _sunDir, _planetQuat);
   }
 
   if (!cameraLocalReady) {
-    frameCameraOnSunPlanetLine();
+    frameCameraOnHero();
     cameraLocalReady = true;
   }
 

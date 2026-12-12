@@ -81,6 +81,17 @@ const BIOME_COLORS = {
   [BIOME.BEACH]: ["#e2c994", "#d4b878", "#ebd7a8", "#c9a86a"],
 };
 
+/** Dream-candy Christmas palette — soft pastels, jewel sugar, no earth realism. */
+const CHRISTMAS_BIOME_COLORS = {
+  [BIOME.OCEAN]: ["#5b6fd6", "#7a8ef0", "#4a5cc4", "#9aa8ff"],
+  [BIOME.ARCTIC]: ["#fff0f8", "#ffe4f2", "#f5e9ff", "#e8f4ff"],
+  [BIOME.TUNDRA]: ["#f0d8ef", "#e4daf8", "#f8e6f4", "#d8c8ee"],
+  [BIOME.BOREAL]: ["#6ec9a8", "#86dbc0", "#5bb896", "#a8edd4"],
+  [BIOME.TEMPERATE]: ["#9ed99a", "#b6e8b0", "#86c984", "#c8f0c0"],
+  [BIOME.TROPICAL]: ["#5fd4b0", "#78e2c2", "#48c4a0", "#98eed4"],
+  [BIOME.BEACH]: ["#ffd0c0", "#ffc0d8", "#ffe0b8", "#ffb8c8"],
+};
+
 const BIOME_LABELS = {
   [BIOME.OCEAN]: "海洋",
   [BIOME.ARCTIC]: "极地冰原",
@@ -95,8 +106,9 @@ export function biomeLabel(id) {
   return BIOME_LABELS[id] || id;
 }
 
-export function pickBiomeColor(biome, faceIndex) {
-  const palette = BIOME_COLORS[biome] || BIOME_COLORS[BIOME.TEMPERATE];
+export function pickBiomeColor(biome, faceIndex, theme = "default") {
+  const table = theme === "christmas" ? CHRISTMAS_BIOME_COLORS : BIOME_COLORS;
+  const palette = table[biome] || table[BIOME.TEMPERATE] || BIOME_COLORS[BIOME.TEMPERATE];
   return palette[faceIndex % palette.length];
 }
 
@@ -188,17 +200,19 @@ export function terrainMicro(normal, seed = 4.2) {
 }
 
 /** Enrich face slots with land/biome/elevation and produce color list. */
-export function assignPlanetBiomes(faceSlots, { seed = 2.7 } = {}) {
+export function assignPlanetBiomes(faceSlots, { seed = 2.7, theme = "default" } = {}) {
   const scores = faceSlots.map((s) => landScore(s.normal, seed));
+  // Christmas planet: a bit more land/snow so ornaments read denser
+  const landCut = theme === "christmas" ? 0.5 : 0.52;
   const landFlags = scores.map((sc, i) => {
     const lat = Math.abs(faceSlots[i].normal.clone().normalize().dot(AXIS));
-    if (lat > 0.88) return true;
-    return sc > 0.52;
+    if (lat > 0.86) return true;
+    return sc > landCut;
   });
 
   faceSlots.forEach((slot, i) => {
     const n = slot.normal.clone().normalize();
-    const nearCoast = landFlags[i] && scores[i] > 0.52 && scores[i] < 0.58;
+    const nearCoast = landFlags[i] && scores[i] > landCut && scores[i] < landCut + 0.06;
     const biome = classifyBiome(slot.normal, landFlags[i], nearCoast);
     const elev = terrainElevation(n, biome, seed + 1.5);
 
@@ -206,7 +220,7 @@ export function assignPlanetBiomes(faceSlots, { seed = 2.7 } = {}) {
     slot.biome = biome;
     slot.latitude = n.dot(AXIS);
     slot.elevation = elev;
-    slot.color = pickBiomeColor(biome, i);
+    slot.color = pickBiomeColor(biome, i, theme);
   });
 
   return faceSlots.map((s) => s.color);
@@ -215,8 +229,7 @@ export function assignPlanetBiomes(faceSlots, { seed = 2.7 } = {}) {
 /** Which props belong where + spawn density. */
 export const BIOME_ECOLOGY = {
   [BIOME.OCEAN]: {
-    // Ocean-only festive props — sparser than land
-    clusterPeak: 0.72,
+    clusterPeak: 0.95,
     props: [
       "festiveIceberg",
       "candyBuoy",
@@ -224,31 +237,105 @@ export const BIOME_ECOLOGY = {
       "hollyJelly",
       "candyWhale",
       "pearlShell",
+      "candyBuoy",
+      "giftRaft",
     ],
   },
   [BIOME.ARCTIC]: {
-    clusterPeak: 0.98,
-    props: ["scarfPenguin", "candySeal", "snowyMushroom", "hollyTuft"],
+    clusterPeak: 1.2,
+    props: [
+      "scarfPenguin",
+      "candySeal",
+      "snowyMushroom",
+      "hollyTuft",
+      "polarBear",
+      "candyCane",
+      "giftStack",
+      "starSpire",
+      "lanternPost",
+      "candyCane",
+      "giftStack",
+    ],
   },
   [BIOME.TUNDRA]: {
-    clusterPeak: 0.9,
-    props: ["earmuffBunny", "hollyOwl", "hollyTuft", "snowyMushroom", "mistletoeDrop"],
+    clusterPeak: 1.15,
+    props: [
+      "earmuffBunny",
+      "hollyOwl",
+      "hollyTuft",
+      "snowyMushroom",
+      "mistletoeDrop",
+      "lanternPost",
+      "starSpire",
+      "candyCane",
+      "giftStack",
+      "lanternPost",
+      "gingerWreath",
+    ],
   },
   [BIOME.BOREAL]: {
-    clusterPeak: 1.0,
-    props: ["baubleFir", "redNoseDeer", "berryFox", "hollyOwl", "gingerWreath", "mistletoeDrop"],
+    clusterPeak: 1.25,
+    props: [
+      "baubleFir",
+      "redNoseDeer",
+      "berryFox",
+      "hollyOwl",
+      "gingerWreath",
+      "mistletoeDrop",
+      "giftStack",
+      "lanternPost",
+      "candyCane",
+      "starSpire",
+      "baubleFir",
+      "giftStack",
+      "lanternPost",
+    ],
   },
   [BIOME.TEMPERATE]: {
-    clusterPeak: 0.96,
-    props: ["berryFox", "earmuffBunny", "baubleFir", "gingerWreath", "hollyTuft", "hollyOwl"],
+    clusterPeak: 1.22,
+    props: [
+      "berryFox",
+      "earmuffBunny",
+      "baubleFir",
+      "gingerWreath",
+      "hollyTuft",
+      "hollyOwl",
+      "lanternPost",
+      "starSpire",
+      "giftStack",
+      "candyCane",
+      "lanternPost",
+      "giftStack",
+      "starSpire",
+    ],
   },
   [BIOME.TROPICAL]: {
-    clusterPeak: 0.96,
-    props: ["poinsettiaPot", "festivePalm", "islandGift", "mistletoeDrop"],
+    clusterPeak: 1.18,
+    props: [
+      "poinsettiaPot",
+      "festivePalm",
+      "islandGift",
+      "mistletoeDrop",
+      "starSpire",
+      "giftStack",
+      "lanternPost",
+      "festivePalm",
+      "islandGift",
+    ],
   },
   [BIOME.BEACH]: {
-    clusterPeak: 0.82,
-    props: ["islandGift", "festivePalm", "candySeal", "poinsettiaPot"],
+    clusterPeak: 1.1,
+    props: [
+      "islandGift",
+      "festivePalm",
+      "candySeal",
+      "poinsettiaPot",
+      "candyCane",
+      "giftStack",
+      "starSpire",
+      "islandGift",
+      "candyCane",
+    ],
   },
 };
 

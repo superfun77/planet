@@ -4,12 +4,12 @@ import {
   makeClusterCenters,
   clusterSpawnChance,
 } from "./planetBiomes.js";
-import { LANDMARK_CATALOG } from "./landmarks.js";
+import { LANDMARK_CATALOG } from "./landmarks.js?v=20261212u";
 import {
   SETTLEMENT_CATALOG,
   bindNightLights,
   attachAreaGlow,
-} from "./settlements.js";
+} from "./settlements.js?v=20261212u";
 
 export { LANDMARK_CATALOG, SETTLEMENT_CATALOG };
 
@@ -960,6 +960,210 @@ export function makeGingerWreath() {
   return g;
 }
 
+/** 灯柱 — 暖光节日街灯 */
+export function makeLanternPost() {
+  const g = new THREE.Group();
+  g.name = "lanternPost";
+  add(g, mesh(geo("lpPole", () => new THREE.CylinderGeometry(0.012, 0.016, 0.32, 6)), mat(C.cocoa)), 0, 0.16, 0);
+  add(g, mesh(geo("lpArm", () => new THREE.BoxGeometry(0.1, 0.016, 0.016)), mat(C.cocoaLite)), 0.04, 0.3, 0);
+  const lamp = mesh(
+    geo("lpLamp", () => new THREE.SphereGeometry(0.035, 8, 8)),
+    mat(C.goldLite, { metalness: 0.35, roughness: 0.3, emissive: C.goldLite, emissiveIntensity: 0.45 })
+  );
+  lamp.userData.nightLight = true;
+  lamp.userData.nightMax = 0.85;
+  add(g, lamp, 0.08, 0.27, 0);
+  add(g, mesh(geo("lpBow", () => new THREE.SphereGeometry(0.02, 6, 6)), mat(C.cranberry)), 0, 0.22, 0.02);
+  return g;
+}
+
+/** 拐杖糖 — 独立竖立的红白糖果杖 */
+export function makeCandyCane() {
+  const g = new THREE.Group();
+  g.name = "candyCane";
+  for (let i = 0; i < 8; i++) {
+    add(
+      g,
+      mesh(geo("ccSeg", () => new THREE.SphereGeometry(0.028, 7, 7)), mat(i % 2 ? C.cranberry : C.snow)),
+      0,
+      0.04 + i * 0.045,
+      0
+    );
+  }
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    const a = t * Math.PI * 0.85;
+    add(
+      g,
+      mesh(geo("ccHook", () => new THREE.SphereGeometry(0.026, 7, 7)), mat(i % 2 ? C.snow : C.cranberry)),
+      Math.sin(a) * 0.08,
+      0.4 + Math.cos(a) * 0.05,
+      0
+    );
+  }
+  return g;
+}
+
+/** 礼物堆 — 两三只礼盒叠放 */
+export function makeGiftStack() {
+  const g = new THREE.Group();
+  g.name = "giftStack";
+  add(g, mesh(geo("gsA", () => new THREE.BoxGeometry(0.16, 0.1, 0.14)), mat(C.cranberry)), 0, 0.05, 0);
+  add(g, mesh(geo("gsRib", () => new THREE.BoxGeometry(0.04, 0.11, 0.15)), mat(C.gold, { metalness: 0.4 })), 0, 0.05, 0);
+  add(g, mesh(geo("gsB", () => new THREE.BoxGeometry(0.12, 0.09, 0.12)), mat(C.pineLite)), 0.02, 0.14, 0.01);
+  add(g, mesh(geo("gsRib2", () => new THREE.BoxGeometry(0.13, 0.03, 0.03)), mat(C.goldLite, { metalness: 0.45 })), 0.02, 0.14, 0.01);
+  const bow = mesh(geo("gsBow", () => new THREE.SphereGeometry(0.03, 7, 7)), mat(C.gold, { metalness: 0.5, emissive: C.gold, emissiveIntensity: 0.2 }));
+  bow.userData.nightLight = true;
+  bow.userData.nightMax = 0.45;
+  add(g, bow, 0.02, 0.2, 0.01);
+  return g;
+}
+
+/** 星标 — 金星立柱 */
+export function makeStarSpire() {
+  const g = new THREE.Group();
+  g.name = "starSpire";
+  add(g, mesh(geo("ssPole", () => new THREE.CylinderGeometry(0.01, 0.014, 0.26, 6)), mat(C.cocoaLite)), 0, 0.13, 0);
+  const star = mesh(
+    geo("ssStar", () => new THREE.OctahedronGeometry(0.06, 0)),
+    mat(C.goldLite, { metalness: 0.7, roughness: 0.25, emissive: C.goldLite, emissiveIntensity: 0.4 })
+  );
+  star.userData.nightLight = true;
+  star.userData.nightMax = 0.8;
+  add(g, star, 0, 0.3, 0);
+  star.scale.set(1, 1.35, 0.55);
+  return g;
+}
+
+/** 北极熊 — 胖胖积木熊 + 红围巾 */
+export function makePolarBear() {
+  const g = new THREE.Group();
+  g.name = "polarBear";
+  add(g, mesh(geo("pbBody", () => new THREE.SphereGeometry(0.1, 8, 8)), mat(C.snow)), 0, 0.12, 0, 1.15, 1, 0.95);
+  add(g, mesh(geo("pbHead", () => new THREE.SphereGeometry(0.07, 8, 8)), mat(C.cream)), 0, 0.24, 0.04);
+  add(g, mesh(geo("pbSnout", () => new THREE.SphereGeometry(0.035, 6, 6)), mat(C.icing)), 0, 0.22, 0.1);
+  add(g, mesh(geo("pbNose", () => new THREE.SphereGeometry(0.015, 5, 5)), mat(C.charcoal)), 0, 0.23, 0.13);
+  [-1, 1].forEach((s) => {
+    add(g, mesh(geo("pbEar", () => new THREE.SphereGeometry(0.025, 6, 6)), mat(C.snow)), s * 0.05, 0.29, 0.02);
+  });
+  add(g, mesh(geo("pbScarf", () => new THREE.TorusGeometry(0.06, 0.018, 6, 12)), mat(C.cranberry)), 0, 0.18, 0.02).rotation.x = Math.PI / 2.2;
+  return g;
+}
+
+/* ── 感情吵架后的道歉 / 和好元素 ───────────────────────────── */
+
+/** 道歉信 — 拆开的信封 + 心形火漆 */
+export function makeSorryLetter() {
+  const g = new THREE.Group();
+  g.name = "sorryLetter";
+  add(g, mesh(geo("slEnv", () => new THREE.BoxGeometry(0.16, 0.02, 0.12)), mat(C.cream)), 0, 0.02, 0);
+  add(g, mesh(geo("slFlap", () => new THREE.BoxGeometry(0.14, 0.01, 0.08)), mat(C.icing)), 0, 0.035, -0.01).rotation.x = -0.55;
+  add(g, mesh(geo("slPaper", () => new THREE.BoxGeometry(0.11, 0.008, 0.14)), mat(0xfff8f2)), 0, 0.05, 0.02).rotation.x = 0.2;
+  const seal = mesh(
+    geo("slSeal", () => new THREE.SphereGeometry(0.025, 8, 8)),
+    mat(C.berry, { emissive: C.berry, emissiveIntensity: 0.25 })
+  );
+  seal.scale.set(1, 0.45, 1);
+  seal.userData.nightLight = true;
+  seal.userData.nightMax = 0.55;
+  add(g, seal, 0, 0.045, 0.01);
+  // tiny "sorry" heart mark
+  add(g, mesh(geo("slHeart", () => new THREE.SphereGeometry(0.018, 7, 7)), mat(C.cranberry)), -0.012, 0.07, 0.04, 0.9, 0.7, 0.9);
+  add(g, mesh(geo("slHeart2", () => new THREE.SphereGeometry(0.018, 7, 7)), mat(C.cranberry)), 0.012, 0.07, 0.04, 0.9, 0.7, 0.9);
+  return g;
+}
+
+/** 道歉花束 — 玫瑰 + 包装纸 */
+export function makeApologyBouquet() {
+  const g = new THREE.Group();
+  g.name = "apologyBouquet";
+  add(g, mesh(geo("abWrap", () => new THREE.ConeGeometry(0.08, 0.16, 7)), mat(C.cream)), 0, 0.1, 0);
+  add(g, mesh(geo("abBand", () => new THREE.TorusGeometry(0.05, 0.01, 5, 12)), mat(C.gold, { metalness: 0.45 })), 0, 0.12, 0).rotation.x = Math.PI / 2;
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const rose = mesh(geo("abRose", () => new THREE.SphereGeometry(0.028, 7, 7)), mat(i % 2 ? C.berry : C.cranberry));
+    rose.position.set(Math.cos(a) * 0.035, 0.2, Math.sin(a) * 0.035);
+    g.add(rose);
+  }
+  add(g, mesh(geo("abLeaf", () => new THREE.SphereGeometry(0.03, 6, 6)), mat(C.pineLite)), 0.05, 0.16, 0.02, 0.7, 0.35, 1);
+  return g;
+}
+
+/** 缝补的心 — 吵架裂痕用金线修好（和好） */
+export function makeMendedHeart() {
+  const g = new THREE.Group();
+  g.name = "mendedHeart";
+  const L = mesh(geo("mhL", () => new THREE.SphereGeometry(0.07, 8, 8)), mat(C.berry, { emissive: C.berry, emissiveIntensity: 0.2 }));
+  const R = mesh(geo("mhR", () => new THREE.SphereGeometry(0.07, 8, 8)), mat(C.cranberry, { emissive: C.cranberry, emissiveIntensity: 0.18 }));
+  L.position.set(-0.035, 0.14, 0);
+  R.position.set(0.035, 0.14, 0);
+  L.userData.nightLight = true;
+  L.userData.nightMax = 0.55;
+  R.userData.nightLight = true;
+  R.userData.nightMax = 0.5;
+  g.add(L, R);
+  add(g, mesh(geo("mhTip", () => new THREE.ConeGeometry(0.09, 0.12, 7)), mat(C.berry)), 0, 0.06, 0);
+  // gold kintsugi seam
+  add(g, mesh(geo("mhSeam", () => new THREE.BoxGeometry(0.012, 0.16, 0.04)), mat(C.goldLite, { metalness: 0.7, emissive: C.goldLite, emissiveIntensity: 0.35 })), 0, 0.12, 0.02);
+  add(g, mesh(geo("mhBase", () => new THREE.CylinderGeometry(0.04, 0.05, 0.03, 8)), mat(C.cocoaLite)), 0, 0.015, 0);
+  return g;
+}
+
+/** 和好二人 — 槲寄生下重新牵手的一对小人 */
+export function makeMakeupCouple() {
+  const g = new THREE.Group();
+  g.name = "makeupCouple";
+
+  function person(x, bodyColor, scarfColor, lean) {
+    const p = new THREE.Group();
+    add(p, mesh(geo("mcBody", () => new THREE.SphereGeometry(0.055, 8, 8)), mat(bodyColor)), 0, 0.1, 0, 0.95, 1.15, 0.85);
+    add(p, mesh(geo("mcHead", () => new THREE.SphereGeometry(0.04, 8, 8)), mat(C.cream)), 0, 0.2, 0.01);
+    add(p, mesh(geo("mcScarf", () => new THREE.TorusGeometry(0.035, 0.01, 5, 10)), mat(scarfColor)), 0, 0.16, 0.01).rotation.x = Math.PI / 2.3;
+    p.position.x = x;
+    p.rotation.z = lean;
+    g.add(p);
+    return p;
+  }
+
+  person(-0.07, C.pine, C.cranberry, 0.18);
+  person(0.07, C.berry, C.gold, -0.18);
+  // joined hands
+  add(g, mesh(geo("mcHands", () => new THREE.SphereGeometry(0.02, 6, 6)), mat(C.cream)), 0, 0.1, 0.04, 1.4, 0.6, 0.7);
+  // mistletoe above
+  add(g, mesh(geo("mcMist", () => new THREE.SphereGeometry(0.035, 7, 7)), mat(C.pineLite)), 0, 0.3, 0, 1.2, 0.55, 1.2);
+  add(g, mesh(geo("mcBerry", () => new THREE.SphereGeometry(0.012, 5, 5)), mat(C.snow)), 0.015, 0.28, 0.02);
+  add(g, mesh(geo("mcBerry2", () => new THREE.SphereGeometry(0.012, 5, 5)), mat(C.snow)), -0.012, 0.275, 0.015);
+  return g;
+}
+
+/** 道歉巧克力 — 心形礼盒 */
+export function makeChocolateApology() {
+  const g = new THREE.Group();
+  g.name = "chocolateApology";
+  add(g, mesh(geo("chBox", () => new THREE.BoxGeometry(0.14, 0.05, 0.12)), mat(C.cocoa)), 0, 0.04, 0);
+  add(g, mesh(geo("chLid", () => new THREE.BoxGeometry(0.145, 0.02, 0.125)), mat(C.cranberry)), 0, 0.075, 0);
+  add(g, mesh(geo("chRib", () => new THREE.BoxGeometry(0.03, 0.08, 0.13)), mat(C.gold, { metalness: 0.5 })), 0, 0.05, 0);
+  const heart = mesh(
+    geo("chHeart", () => new THREE.SphereGeometry(0.03, 7, 7)),
+    mat(C.berry, { emissive: C.berry, emissiveIntensity: 0.3 })
+  );
+  heart.scale.set(1.2, 0.85, 0.9);
+  heart.userData.nightLight = true;
+  heart.userData.nightMax = 0.6;
+  add(g, heart, 0, 0.11, 0);
+  return g;
+}
+
+/** 停战白旗 — 小旗上的心，吵架后先喊停 */
+export function makeTruceFlag() {
+  const g = new THREE.Group();
+  g.name = "truceFlag";
+  add(g, mesh(geo("tfPole", () => new THREE.CylinderGeometry(0.008, 0.01, 0.28, 5)), mat(C.cocoaLite)), 0, 0.14, 0);
+  add(g, mesh(geo("tfCloth", () => new THREE.BoxGeometry(0.12, 0.08, 0.01)), mat(C.snow)), 0.07, 0.24, 0);
+  add(g, mesh(geo("tfHeart", () => new THREE.SphereGeometry(0.022, 7, 7)), mat(C.berry)), 0.07, 0.24, 0.01, 1.1, 0.8, 0.7);
+  return g;
+}
+
 export const PROP_CATALOG = [
   { id: "scarfPenguin", label: "围巾企鹅", kind: "animal", biome: "arctic", build: makeScarfPenguin },
   { id: "berryFox", label: "浆果狐狸", kind: "animal", biome: "boreal", build: makeBerryFox },
@@ -967,6 +1171,7 @@ export const PROP_CATALOG = [
   { id: "candySeal", label: "拐杖糖海豹", kind: "animal", biome: "arctic", build: makeCandySeal },
   { id: "redNoseDeer", label: "红鼻子驯鹿", kind: "animal", biome: "boreal", build: makeRedNoseDeer },
   { id: "earmuffBunny", label: "耳罩兔子", kind: "animal", biome: "temperate", build: makeEarmuffBunny },
+  { id: "polarBear", label: "围巾北极熊", kind: "animal", biome: "arctic", build: makePolarBear },
   { id: "baubleFir", label: "挂球冷杉", kind: "plant", biome: "boreal", build: makeBaubleFir },
   { id: "poinsettiaPot", label: "一品红", kind: "plant", biome: "tropical", build: makePoinsettiaPot },
   { id: "hollyTuft", label: "冬青丛", kind: "plant", biome: "tundra", build: makeHollyTuft },
@@ -975,6 +1180,17 @@ export const PROP_CATALOG = [
   { id: "gingerWreath", label: "姜饼花环", kind: "plant", biome: "temperate", build: makeGingerWreath },
   { id: "festivePalm", label: "节日棕榈", kind: "plant", biome: "tropical", build: makeFestivePalm },
   { id: "islandGift", label: "海岛礼物", kind: "plant", biome: "beach", build: makeIslandGift },
+  { id: "lanternPost", label: "节日灯柱", kind: "prop", biome: "temperate", build: makeLanternPost },
+  { id: "candyCane", label: "拐杖糖", kind: "prop", biome: "tundra", build: makeCandyCane },
+  { id: "giftStack", label: "礼物堆", kind: "prop", biome: "boreal", build: makeGiftStack },
+  { id: "starSpire", label: "金星立柱", kind: "prop", biome: "temperate", build: makeStarSpire },
+  // apology / makeup after a fight
+  { id: "sorryLetter", label: "道歉信", kind: "apology", biome: "temperate", build: makeSorryLetter },
+  { id: "apologyBouquet", label: "道歉花束", kind: "apology", biome: "temperate", build: makeApologyBouquet },
+  { id: "mendedHeart", label: "缝补的心", kind: "apology", biome: "boreal", build: makeMendedHeart },
+  { id: "makeupCouple", label: "和好二人", kind: "apology", biome: "temperate", build: makeMakeupCouple },
+  { id: "chocolateApology", label: "道歉巧克力", kind: "apology", biome: "tundra", build: makeChocolateApology },
+  { id: "truceFlag", label: "停战小旗", kind: "apology", biome: "arctic", build: makeTruceFlag },
   // ocean-only
   { id: "festiveIceberg", label: "圣诞冰山", kind: "ocean", biome: "ocean", build: makeFestiveIceberg },
   { id: "candyBuoy", label: "糖果浮标", kind: "ocean", biome: "ocean", build: makeCandyBuoy },
@@ -1149,6 +1365,66 @@ function buildCompactTemplates() {
       [sphere, C.berry, 0.05, 0.12, 0.03, 0.2, 0.2, 0.2, 0.1, 0.35],
       [sphere, C.pineLite, 0.04, 0.12, 0.02, 0.35, 0.2, 0.25],
     ]),
+    polarBear: token([
+      [sphere, C.snow, 0, 0.12, 0, 1.15, 1, 0.95],
+      [sphere, C.cream, 0, 0.22, 0.05, 0.7, 0.7, 0.65],
+      [sphere, C.cranberry, 0, 0.16, 0.08, 0.85, 0.25, 0.55, 0.1, 0.15],
+      [sphere, C.charcoal, 0, 0.21, 0.12, 0.18, 0.18, 0.18],
+    ]),
+    lanternPost: token([
+      [sphere, C.cocoa, 0, 0.14, 0, 0.25, 1.4, 0.25],
+      [sphere, C.goldLite, 0.05, 0.28, 0, 0.4, 0.4, 0.4, 0.35, 0.55],
+      [sphere, C.cranberry, 0, 0.2, 0.03, 0.22, 0.22, 0.22, 0.1, 0.25],
+    ]),
+    candyCane: token([
+      [sphere, C.cranberry, 0, 0.08, 0, 0.35, 0.35, 0.35],
+      [sphere, C.snow, 0, 0.16, 0, 0.32, 0.32, 0.32],
+      [sphere, C.cranberry, 0, 0.24, 0, 0.3, 0.3, 0.3],
+      [sphere, C.snow, 0.05, 0.3, 0, 0.28, 0.28, 0.28],
+    ]),
+    giftStack: token([
+      [box, C.cranberry, 0, 0.08, 0, 1.1, 0.7, 1],
+      [box, C.pineLite, 0.02, 0.16, 0, 0.85, 0.55, 0.85],
+      [sphere, C.gold, 0.02, 0.22, 0, 0.3, 0.22, 0.3, 0.45, 0.4],
+    ]),
+    starSpire: token([
+      [sphere, C.cocoaLite, 0, 0.12, 0, 0.2, 1.2, 0.2],
+      [sphere, C.goldLite, 0, 0.28, 0, 0.45, 0.55, 0.25, 0.55, 0.55],
+    ]),
+    sorryLetter: token([
+      [box, C.cream, 0, 0.06, 0, 1.2, 0.25, 0.9],
+      [box, C.icing, 0, 0.1, 0, 0.9, 0.12, 1.1],
+      [sphere, C.berry, 0, 0.12, 0.02, 0.35, 0.22, 0.35, 0.1, 0.4],
+    ]),
+    apologyBouquet: token([
+      [cone, C.cream, 0, 0.1, 0, 0.7, 1.1, 0.7],
+      [sphere, C.berry, 0, 0.2, 0, 0.45, 0.45, 0.45, 0.1, 0.2],
+      [sphere, C.cranberry, 0.05, 0.18, 0, 0.35, 0.35, 0.35],
+      [sphere, C.pineLite, -0.05, 0.16, 0.02, 0.4, 0.25, 0.35],
+    ]),
+    mendedHeart: token([
+      [sphere, C.berry, -0.04, 0.14, 0, 0.7, 0.7, 0.65, 0.1, 0.35],
+      [sphere, C.cranberry, 0.04, 0.14, 0, 0.7, 0.7, 0.65, 0.1, 0.3],
+      [cone, C.berry, 0, 0.06, 0, 0.85, 0.7, 0.7],
+      [sphere, C.goldLite, 0, 0.12, 0.04, 0.18, 0.85, 0.2, 0.55, 0.5],
+    ]),
+    makeupCouple: token([
+      [sphere, C.pine, -0.06, 0.12, 0, 0.7, 1, 0.6],
+      [sphere, C.berry, 0.06, 0.12, 0, 0.7, 1, 0.6],
+      [sphere, C.cream, -0.06, 0.2, 0.02, 0.4, 0.4, 0.4],
+      [sphere, C.cream, 0.06, 0.2, 0.02, 0.4, 0.4, 0.4],
+      [sphere, C.pineLite, 0, 0.28, 0, 0.55, 0.3, 0.55],
+    ]),
+    chocolateApology: token([
+      [box, C.cocoa, 0, 0.06, 0, 1.1, 0.45, 0.95],
+      [box, C.cranberry, 0, 0.1, 0, 1.15, 0.2, 1],
+      [sphere, C.berry, 0, 0.14, 0, 0.4, 0.3, 0.35, 0.1, 0.4],
+    ]),
+    truceFlag: token([
+      [sphere, C.cocoaLite, 0, 0.14, 0, 0.15, 1.3, 0.15],
+      [box, C.snow, 0.07, 0.24, 0, 0.85, 0.55, 0.12],
+      [sphere, C.berry, 0.07, 0.24, 0.02, 0.28, 0.22, 0.2, 0.1, 0.25],
+    ]),
   };
 }
 
@@ -1188,7 +1464,7 @@ function findNearestSlot(faceSlots, dir, preferLand = true) {
  */
 export function decorateFaces(
   faceSlots,
-  { seed = 7, scale = 1, frequency = 10, keepOutZones = [] } = {}
+  { seed = 7, scale = 1, frequency = 10, keepOutZones = [], density = 1 } = {}
 ) {
   const root = new THREE.Group();
   root.name = "christmasDecor";
@@ -1210,7 +1486,7 @@ export function decorateFaces(
     faceSlots.reduce((s, f) => s + f.radius, 0) / Math.max(1, faceSlots.length);
 
   // Settlement seeds; cities/villages + landmarks sit on them
-  const centerCount = Math.round(18 + frequency * 0.75);
+  const centerCount = Math.round((26 + frequency * 1.15) * density);
   const centers = makeClusterCenters(centerCount, seed * 0.37 + 2.2);
 
   let s = seed;
@@ -1227,7 +1503,7 @@ export function decorateFaces(
   const nightActors = []; // settlements + landmarks + props with designed lights
 
   // --- Cities / towns / villages first ---
-  const settlementCount = Math.max(8, Math.round(centerCount * 0.55));
+  const settlementCount = Math.max(12, Math.round(centerCount * 0.62));
   for (let i = 0; i < settlementCount && i < centers.length; i++) {
     const centerDir = centers[i];
     const slot = findNearestSlot(faceSlots, centerDir, true);
@@ -1291,7 +1567,7 @@ export function decorateFaces(
   }
 
   // --- Festive landmarks on remaining cores ---
-  const landmarkCount = Math.max(4, Math.round(centerCount * 0.35));
+  const landmarkCount = Math.max(8, Math.round(centerCount * 0.42));
 
   for (let i = 0; i < landmarkCount && i < centers.length; i++) {
     // Use later / interleaved centers to avoid overlapping settlements
@@ -1363,10 +1639,12 @@ export function decorateFaces(
       return;
     }
 
-    const chance = clusterSpawnChance(slot.normal, biome, centers, seed + 1.7);
+    const chance = Math.min(1.25, clusterSpawnChance(slot.normal, biome, centers, seed + 1.7) * density);
     if (rnd() > chance) return;
 
-    const pool = eco.props;
+    const pool = eco.props.filter((id) => templates[id]);
+    if (!pool.length) return;
+    // Keep apology props sparse for now — refine later with references
     const propId = pool[Math.floor(rnd() * pool.length)];
     const template = templates[propId];
     if (!template) return;

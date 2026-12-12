@@ -521,7 +521,7 @@ export function createMegaChristmasTree({
   }
 
   // Extra loose bulbs nestled in foliage
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 140; i++) {
     const t = 0.05 + rng() * 0.9;
     const y = foliageStart + (foliageEnd - foliageStart) * t;
     const angle = rng() * Math.PI * 2;
@@ -546,14 +546,14 @@ export function createMegaChristmasTree({
     tree.add(bulb);
   }
 
-  // Few real lights only — emissive bulbs carry the look
-  for (let i = 0; i < 3; i++) {
-    const t = 0.2 + i * 0.25;
+  // Colored canopy spill lights
+  for (let i = 0; i < 6; i++) {
+    const t = 0.12 + i * 0.14;
     const y = foliageStart + (foliageEnd - foliageStart) * t;
-    const angle = rng() * Math.PI * 2;
-    const radius = canopyRadius(treeHeight, t, angle, 0) * 0.35;
+    const angle = (i / 6) * Math.PI * 2 + rng() * 0.4;
+    const radius = canopyRadius(treeHeight, t, angle, 0) * 0.38;
     const col = bulbColors[i % bulbColors.length];
-    const pl = new THREE.PointLight(col, 0.4, treeHeight * 0.9, 2);
+    const pl = new THREE.PointLight(col, 0.55, treeHeight * 1.05, 2);
     pl.position.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
     tree.add(pl);
     lights.push(pl);
@@ -582,7 +582,7 @@ export function createMegaChristmasTree({
   star.rotation.z = jitter(rng, 0.15);
   tree.add(star);
 
-  const starLight = new THREE.PointLight(0xffe6a0, 1.5, treeHeight * 1.7, 2);
+  const starLight = new THREE.PointLight(0xffe6a0, 2.2, treeHeight * 2.1, 2);
   starLight.position.y = treeHeight * 0.95;
   tree.add(starLight);
   lights.push(starLight);

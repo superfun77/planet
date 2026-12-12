@@ -98,16 +98,20 @@ function buildFaceMesh(vertices, faces, {
   extrude = 0.012,
   elevations = null, // per-face elevation as fraction of radius
   elevationSeed = 4.2,
+  look = "default",
 } = {}) {
   const group = new THREE.Group();
   const unit = vertices.map((v) => v.clone().normalize());
   const faceSlots = [];
+  const dreamy = look === "dream";
   // flatShading MUST stay false: it ignores vertex normals and relights
   // wall/plate geometry from screen derivatives, making night-side seams glow.
   const sharedMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.85,
-    metalness: 0.0,
+    roughness: dreamy ? 0.55 : 0.85,
+    metalness: dreamy ? 0.12 : 0.0,
+    emissive: dreamy ? new THREE.Color(0xffb6d9) : new THREE.Color(0x000000),
+    emissiveIntensity: dreamy ? 0.16 : 0,
     wireframe,
     side: THREE.FrontSide,
     flatShading: false,
@@ -211,9 +215,11 @@ function buildFaceMesh(vertices, faces, {
   // Opaque crust seals remaining plate seams (must not pick up flat-shaded rim light)
   if (!wireframe) {
     const crustMat = new THREE.MeshStandardMaterial({
-      color: 0x030508,
-      roughness: 1,
-      metalness: 0,
+      color: dreamy ? 0x2a1840 : 0x030508,
+      roughness: dreamy ? 0.7 : 1,
+      metalness: dreamy ? 0.08 : 0,
+      emissive: dreamy ? new THREE.Color(0x3a2060) : new THREE.Color(0x000000),
+      emissiveIntensity: dreamy ? 0.22 : 0,
       flatShading: false,
     });
     const crust = new THREE.Mesh(new THREE.IcosahedronGeometry(radius * 0.997, 4), crustMat);
@@ -296,13 +302,19 @@ export function createGoldbergSphere({
 
   if (theme === "christmas" || theme === "planet") {
     previewSlots = previewFaceSlots(dualVerts, dualFaces, radius, inset, extrude);
-    faceColors = assignPlanetBiomes(previewSlots, { seed: biomeSeed });
+    faceColors = assignPlanetBiomes(previewSlots, {
+      seed: biomeSeed,
+      theme: theme === "christmas" ? "christmas" : "default",
+    });
     // Forge planet stays flat — no radial hills/valleys (keeps belts flush)
     if (theme === "planet") {
       elevations = null;
       previewSlots.forEach((s) => {
         s.elevation = 0;
       });
+    } else if (theme === "christmas") {
+      // Candy-land: soft hills, not rugged Earth terrain
+      elevations = previewSlots.map((s) => (s.elevation ?? 0) * elevAmp * 0.28);
     } else {
       elevations = previewSlots.map((s) => (s.elevation ?? 0) * elevAmp);
     }
@@ -325,6 +337,7 @@ export function createGoldbergSphere({
     extrude,
     elevations,
     elevationSeed: biomeSeed + 4.2,
+    look: theme === "christmas" ? "dream" : "default",
   });
 
   // Keep biome fields; centers already include terrain height from buildFaceMesh
